@@ -5,6 +5,7 @@ from types import SimpleNamespace
 from unittest.mock import Mock
 
 import cv2
+import httpx
 import numpy as np
 import pytest
 from fastapi.testclient import TestClient
@@ -239,3 +240,68 @@ def test_watermark_and_preflight(tmp_path, monkeypatch):
     accounts.upload.assert_not_called()
     s.publish(j, a)
     accounts.upload.assert_called_once()
+
+
+@pytest.mark.parametrize(
+    ("stage", "expected"),
+    [
+        ("list", "Modellliste nach 30 s"),
+        ("model", "seit 600 s"),
+        ("connect", "Verbindung zur lokalen KI"),
+    ],
+)
+def test_timeout_stages(monkeypatch, tmp_path, stage, expected):
+    for key in ("STUDIO_AI", "STUDIO_MODEL"):
+        monkeypatch.delenv(key, raising=False)
+    s = Studio(tmp_path)
+    calls = []
+
+    def respond(request):
+        state = s.state()
+        assert state["brief_elapsed"] >= 0
+        calls.append(request.method)
+        if request.method == "GET":
+            assert request.extensions["timeout"]["read"] == 30
+            assert state["busy"] == "Modellliste abrufen"
+            if stage == "list":
+                raise httpx.ReadTimeout("private details")
+            return httpx.Response(200, json={"data": [{"id": "local"}]})
+        assert "Regeln auslesen" in state["busy"]
+        assert request.extensions["timeout"]["read"] == 600
+        assert request.extensions["timeout"]["connect"] == 5
+        if stage == "connect":
+            raise httpx.ConnectTimeout("private details")
+        raise httpx.ReadTimeout("private details")
+
+    client = httpx.Client
+    monkeypatch.setattr(
+        httpx,
+        "Client",
+        lambda **kw: client(transport=httpx.MockTransport(respond), **kw),
+    )
+    s.worker(s.import_brief, (PODCAST, b"@HiggsfieldAI @20VC\nTopic 01:00-01:40"))
+    assert not s.busy and not s.error and s.state()["brief_elapsed"] is None
+    assert calls == (["GET"] if stage == "list" else ["GET", "POST"])
+    profile = s.proposal
+    assert (
+        expected in profile["warning"] and "private details" not in profile["warning"]
+    )
+    assert profile["rules"]["watermark"] and len(profile["ranges"]) == 1
+    assert profile["elapsed"] >= 0 and not profile["model"]
+
+
+def test_import_without_model_and_compact_retry(monkeypatch):
+    raw = b"@HiggsfieldAI @20VC\n| Topic | 01:00-01:40 | Details |\n| --- | --- | --- |\nUse English."
+    model = Mock(return_value=(briefing.DEFAULT.model_dump_json(), "test"))
+    monkeypatch.setattr(editorial, "inference", model)
+    offline = briefing.proposal(PODCAST, raw, "", use_ai=False)
+    model.assert_not_called()
+    assert "20VC-Regeln" in offline["warning"] and offline["rules"]["low"] == 30
+    online = briefing.proposal(PODCAST, raw, "")
+    assert (
+        online["ranges"] == offline["ranges"]
+        and online["ranges"][0]["note"] == "Details"
+    )
+    assert online["model"] == "test" and not online["warning"]
+    assert model.call_args.args[1]["briefing"] == "@HiggsfieldAI @20VC\nUse English."
+    assert "Details" in briefing.rule_text(raw.decode(), False)

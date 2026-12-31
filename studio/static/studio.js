@@ -98,13 +98,15 @@ createApp({
         row.selected=this.validCut(row)&&!this.overlap(row)
       }
     },
-    importBrief(){
+    elapsed(seconds){return Math.floor(seconds/60)+':'+String(seconds%60).padStart(2,'0')+' min'},
+    importBrief(useAI){
       const file=this.$refs.brief.files[0]
       if(!file){this.error='Briefing als Markdown oder TXT auswählen.';return}
-      if((this.dirty||this.s.proposal)&&!confirm('Offenen Entwurf durch einen neuen Import ersetzen?'))return
+      if((this.dirty||this.s.proposal)&&!confirm('Offenen Entwurf einschließlich ungespeicherter Änderungen und Logo-Auswahl durch einen neuen Import ersetzen?'))return
       const data=new FormData()
       data.set('campaign',this.cid)
       data.set('brief',file)
+      data.set('use_ai',String(useAI))
       this.send('briefing',data)
     },
     saveProfile(discard=false){

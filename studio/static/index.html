@@ -22,7 +22,7 @@
 <div><small>Aufrufe · Studio</small><b>{{fmt(s.jobs.reduce((sum,j)=>sum+(j.views||0),0))}}</b></div>
 <div><small>CR-Konto · Gutgeschrieben</small><b>{{totals('paid')}}</b><small v-if="s.totals">Offen {{totals('pending')}}</small></div>
 </section>
-<div role="status" v-if="busy" class="notice"><span class="pulse"></span>{{exporting?'MP4 speichern':s.busy||'Übertragen'}} …</div>
+<div role="status" v-if="busy" class="notice"><span class="pulse"></span>{{exporting?'MP4 speichern':s.busy||'Übertragen'}} … <strong v-if="s.brief_elapsed!=null">{{elapsed(s.brief_elapsed)}}</strong></div>
 <div role="alert" v-if="error||s.error" class="notice bad">{{error||s.error}}</div>
 <div v-show="tab==='Schnittplatz'" class="grid">
 <form @submit.prevent="render" ref="form" :key="resetKey" class="panel">
@@ -32,16 +32,19 @@
 <option v-for="c in [...s.campaigns,s.local]" :value="c.id">{{c.name}} {{rate(c)}}</option>
 </select></label>
 <details v-if="cid!=='local'"><summary>Briefing ansehen</summary><p>{{campaign?.brief||'Briefing direkt im Creator-Konto prüfen.'}}</p></details>
-<fieldset class="ai-box briefing" v-if="campaign" :key="specKey" :disabled="busy">
+<fieldset class="ai-box briefing" v-if="campaign" :key="cid" :disabled="busy">
 <div class="line"><strong>Kampagnenprofil</strong><small>{{proposal?'Entwurf':active?'Gespeichert':'Lokal'}}</small></div>
-<details :open="!spec"><summary>Briefing importieren</summary>
+<p role="status" v-if="s.brief_elapsed!=null">{{s.busy}} · {{elapsed(s.brief_elapsed)}}<br>Beim ersten Aufruf kann das Laden einige Minuten dauern.</p>
+<details :open="!spec||!!proposal?.warning"><summary>Briefing importieren</summary>
 <label>Markdown oder Text · bis 64 KiB<input type="file" ref="brief" accept=".md,.markdown,.txt"></label>
-<button type="button" class="wide" @click="importBrief">Mit {{s.magnitude?'Magnitude':'lokaler KI'}} auslesen</button>
-<small>Der Text geht nur an das lokale Modell. Verlinkte Dateien separat auswählen.</small></details>
+<button type="button" class="wide" @click="importBrief(true)">{{proposal?.warning?'Erneut mit':'Mit'}} {{s.magnitude?'Magnitude':'lokaler KI'}} auslesen</button>
+<button type="button" class="link" @click="importBrief(false)">Ohne KI einlesen</button>
+<small>Mit KI geht der Text nur an das lokale Modell. Ohne KI bleiben Zeitbereiche und hinterlegte Regeln verfügbar. Verlinkte Dateien separat auswählen.</small></details>
 <p class="warn" v-if="!spec&&isPodcast(campaign)">Für 20VC zuerst das Briefing importieren und das Original-Logo hinterlegen.</p>
-<template v-if="editor">
+<template v-if="editor" :key="specKey">
+<p role="status" v-if="proposal&&s.brief_elapsed==null"><strong>{{spec.model?'KI-Auswertung abgeschlossen':'Einlesen ohne KI-Ergebnis beendet'}}</strong> · {{spec.elapsed}} s</p>
 <p v-if="spec.warning" class="warn">{{spec.warning}}</p>
-<p v-if="spec.model">{{spec.model}} · {{editor.ranges.length}} Zeitbereiche</p>
+<p>{{spec.model||'Ohne KI'}} · {{editor.ranges.length}} Zeitbereiche</p>
 <p v-if="spec.is_20vc">20VC · Originaldatei verwenden. Zeitmarken mit der Aufnahme abgleichen. Whop und die Pflicht zu Instagram vor der Veröffentlichung klären.</p>
 <details :open="!!proposal"><summary>Regeln &amp; Wasserzeichen</summary>
 <div class="fields">

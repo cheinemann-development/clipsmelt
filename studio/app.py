@@ -88,6 +88,7 @@ class Studio:
         self.busy = self.error = ""
         self.models = []
         self.proposal = None
+        self.brief_started = None
         self.scan_result = None
         self.stage_prefix = ""
         self.file = root / "state.json"
@@ -119,6 +120,9 @@ class Studio:
             return dict(
                 **json.loads(json.dumps(self.data)),
                 proposal=self.proposal,
+                brief_elapsed=int(time.monotonic() - self.brief_started)
+                if self.brief_started is not None
+                else None,
                 checks={
                     job["id"]: briefing.issues(
                         job,
@@ -148,9 +152,26 @@ class Studio:
     def active(self, job):
         return self.data.get("profiles", {}).get(job["campaign"]["id"])
 
-    def import_brief(self, campaign, raw):
-        self.progress("Briefing auswerten · lokale KI und Zeitmarken")
-        self.proposal = briefing.proposal(campaign, raw, self.data.get("model", ""))
+    def import_brief(self, campaign, raw, use_ai=True):
+        started = time.monotonic()
+        with self.lock:
+            self.brief_started = started
+        try:
+            self.progress("Zeitbereiche auslesen")
+            proposal = briefing.proposal(
+                campaign,
+                raw,
+                self.data.get("model", ""),
+                use_ai=use_ai,
+                progress=self.progress,
+            )
+            with self.lock:
+                self.proposal = dict(
+                    proposal, elapsed=round(time.monotonic() - started, 1)
+                )
+        finally:
+            with self.lock:
+                self.brief_started = None
 
     def review(self, job, a):
         self.progress("Entwurf mit Kampagnenbriefing vergleichen")
@@ -861,14 +882,18 @@ def build(root):
         return campaign
 
     @app.post("/briefing", status_code=202)
-    def import_brief(campaign: str = Form(), brief: UploadFile = ...):
+    def import_brief(
+        campaign: str = Form(), brief: UploadFile = ..., use_ai: bool = Form(True)
+    ):
         if (
             not (brief.filename or "").lower().endswith((".md", ".txt", ".markdown"))
             or not brief.size
             or brief.size > 65536
         ):
             raise HTTPException(400, "Markdown oder TXT mit bis zu 64 KiB wählen.")
-        studio.start(studio.import_brief, target_campaign(campaign), brief.file.read())
+        studio.start(
+            studio.import_brief, target_campaign(campaign), brief.file.read(), use_ai
+        )
         return {"accepted": True}
 
     @app.post("/profile")

@@ -58,7 +58,20 @@ def validate_url(url):
 
 def models(client, url):
     validate_url(url)
-    data = client.get(url + "/models", timeout=5).raise_for_status().json()
+    try:
+        data = (
+            client.get(url + "/models", timeout=httpx.Timeout(30, connect=5))
+            .raise_for_status()
+            .json()
+        )
+    except httpx.ConnectTimeout:
+        raise Problem(
+            "Verbindung zur lokalen KI nach 5 s abgebrochen. Magnitude und lokalen Endpunkt prüfen."
+        ) from None
+    except httpx.ReadTimeout:
+        raise Problem(
+            "Modellliste nach 30 s ohne Antwort. In Magnitude das Modell laden und unter Verbindungen auswählen."
+        ) from None
     entries = data.get("data") if isinstance(data, dict) else None
     if not isinstance(entries, list):
         raise TypeError
@@ -79,13 +92,23 @@ def choose(names):
     return next((n for n in names if "glimmer" in n.lower()), names[0])
 
 
-def inference(system, payload, model="", url=None, limit=1200):
+def inference(
+    system, payload, model="", url=None, limit=1200, *, read_timeout=180, progress=None
+):
     url = endpoint() if url is None else url
     validate_url(url)
     with httpx.Client(
-        timeout=httpx.Timeout(180, connect=3), trust_env=False, follow_redirects=False
+        timeout=httpx.Timeout(180, connect=5, read=read_timeout),
+        trust_env=False,
+        follow_redirects=False,
     ) as client:
-        model = model or os.getenv("STUDIO_MODEL") or choose(models(client, url))
+        model = model or os.getenv("STUDIO_MODEL")
+        if not model:
+            if progress:
+                progress("Modellliste abrufen")
+            model = choose(models(client, url))
+        if progress:
+            progress("Regeln auslesen · " + model[:100])
         body = {
             "model": model,
             "temperature": 0.1 if limit < 200 else 0.45,
@@ -96,9 +119,20 @@ def inference(system, payload, model="", url=None, limit=1200):
                 {"role": "user", "content": json.dumps(payload, ensure_ascii=False)},
             ],
         }
-        result = (
-            client.post(url + "/chat/completions", json=body).raise_for_status().json()
-        )
+        try:
+            result = (
+                client.post(url + "/chat/completions", json=body)
+                .raise_for_status()
+                .json()
+            )
+        except httpx.ConnectTimeout:
+            raise Problem(
+                "Verbindung zur lokalen KI nach 5 s abgebrochen. Magnitude und lokalen Endpunkt prüfen."
+            ) from None
+        except httpx.ReadTimeout:
+            raise Problem(
+                f"Modellanfrage ohne Antwort seit {read_timeout} s. In Magnitude prüfen, ob das Modell geladen und frei ist."
+            ) from None
         value = result["choices"][0]["message"]["content"]
         if not isinstance(value, str):
             raise TypeError

@@ -139,17 +139,42 @@ DEFAULT = Rules(
 )
 
 
-def extract(text, model):
+def rule_text(text, is_20vc):
+    """Keep campaign requirements. The known podcast's clip ideas are parsed separately."""
+    lines = []
+    for line in text.splitlines():
+        line = line.strip()
+        if not line or re.fullmatch(r"[| :\-]+", line):
+            continue
+        if (
+            is_20vc
+            and line.startswith("|")
+            and RANGE.search(line)
+            and line.count("|") >= 4
+        ):
+            continue
+        lines.append(line)
+    return "\n".join(lines)
+
+
+def extract(text, model, progress):
     raw, used = editorial.inference(
-        PROMPT, {"schema": DEFAULT.model_dump(), "briefing": text}, model, limit=1600
+        PROMPT,
+        {"schema": DEFAULT.model_dump(), "briefing": text},
+        model,
+        limit=1600,
+        read_timeout=600,
+        progress=progress,
     )
+    if progress:
+        progress("Regeln prüfen")
     rules = Rules.model_validate(editorial.parse_object(raw))
     if rules.low > rules.high:
         raise ValueError
     return rules, used
 
 
-def proposal(campaign, raw, model):
+def proposal(campaign, raw, model, *, use_ai=True, progress=None):
     try:
         text = html.unescape(raw.decode("utf-8-sig"))
     except UnicodeError:
@@ -159,23 +184,29 @@ def proposal(campaign, raw, model):
     text = re.sub(r"[ \t]{2,}", " ", text.replace("**", "").replace("<br>", "\n"))
     text = re.sub(r"-{4,}", "---", text)
     cuts = timecodes(text)
-    warning = ""
-    try:
-        rules, used = editorial.local(extract, text, model)
-    except Problem as exc:
-        warning = f"{exc} Nur Zeitmarken und Standardwerte geladen. Alle Regeln selbst prüfen."
-        rules, used = DEFAULT.model_copy(deep=True), ""
-    # Preserve the known 20VC requirements even when the local model misses a field.
     is_20vc = higgsfield(campaign) or (
         "higgsfield" in text.casefold()
         and "20vc" in text.casefold()
         and all(t.lower() in text.lower() for t in HANDLES)
     )
-    if is_20vc:
-        if not all(t.lower() in text.lower() for t in HANDLES):
-            raise Problem(
-                "Dieses Briefing enthält nicht beide 20VC-Kennungen. Kampagne und Datei prüfen."
+    if is_20vc and not all(t.lower() in text.lower() for t in HANDLES):
+        raise Problem(
+            "Dieses Briefing enthält nicht beide 20VC-Kennungen. Kampagne und Datei prüfen."
+        )
+    warning = ""
+    rules, used = DEFAULT.model_copy(deep=True), ""
+    if use_ai:
+        try:
+            rules, used = editorial.local(
+                extract, rule_text(text, is_20vc), model, progress
             )
+        except Problem as exc:
+            warning = str(exc)
+    if not used:
+        fallback = "Hinterlegte 20VC-Regeln" if is_20vc else "Standardwerte"
+        warning = f"{warning} {fallback} und Zeitbereiche übernommen. Alle Regeln selbst prüfen.".strip()
+    # Preserve the known 20VC requirements even when the local model misses a field.
+    if is_20vc:
         rules.low, rules.high, rules.language = 30, 60, "en"
         rules.tags = list(HANDLES)
         rules.watermark = rules.file_only = rules.hook = rules.manual = True

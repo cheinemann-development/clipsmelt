@@ -55,6 +55,12 @@ Nach erfolgreicher Einrichtung verwendet auch der Doppelklick die 3.13-Umgebung.
 
 Für **Higgsfield 20VC** die Zeitmarken am freigegebenen Original prüfen. Die YouTube-Fassung dient zur Orientierung. Das Profil verlangt 30–60 Sekunden, Englisch, beide Pflicht-Tags, Einstieg, Originaldatei, Wasserzeichen und manuelle Einreichung. Vor einer Veröffentlichung den Einreichungsweg über Whop und die Anforderungen an Instagram und YouTube beim Veranstalter klären.
 
+### Wenn das lokale Modell beim Briefing lange braucht
+
+Das Kampagnenprofil zeigt den aktuellen Schritt und die verstrichene Zeit. **KI-Auswertung abgeschlossen** bestätigt eine auswertbare Modellantwort. Bei **Einlesen ohne KI-Ergebnis beendet** die Meldung direkt darunter prüfen. Die lokale Modellliste hat 30 Sekunden Lesezeit, das Auslesen der Regeln 600 Sekunden ab der letzten Datenübertragung. Eine Verbindung muss innerhalb von fünf Sekunden zustande kommen. Titel und Textprüfung behalten ihr bisheriges Leselimit von 180 Sekunden.
+
+In Magnitude das gewünschte Chatmodell laden und einen laufenden Auftrag abschließen lassen. Im Studio unter **Verbindungen** das Modell auswählen, um die automatische Modellabfrage zu überspringen. Danach im selben Kampagnenprofil **Erneut mit Magnitude auslesen** wählen. Ein neuer Import ersetzt den offenen Entwurf samt ungespeicherter Änderungen. **Ohne KI einlesen** übernimmt Zeitbereiche und für das bekannte 20VC-Briefing die hinterlegten Regeln. Andere Kampagnen erhalten Standardwerte. In beiden Fällen das Briefing von Hand abgleichen. Die Textprüfung vor dem Upload von Profilclips benötigt weiterhin das lokale Modell.
+
 ## Speicherort und Aufräumen
 
 - Unter **Verbindungen → Videoordner** beispielsweise `D:\ClipSmelt` eintragen und **Ordner speichern** wählen. Das Studio prüft Schreibzugriff und legt für neue Clips eigene Unterordner an. Bei fehlendem Laufwerk den Ordner wieder verfügbar machen oder einen anderen wählen. Ein leeres Feld stellt den Standard wieder her. Frühere Clips behalten ihren Pfad. Kontodaten und Auftragsliste bleiben in `%LOCALAPPDATA%\ClipSmelt\Studio`. Browser, Windows und Whisper können weiterhin temporäre Dateien und Modelle auf dem Systemlaufwerk ablegen.
