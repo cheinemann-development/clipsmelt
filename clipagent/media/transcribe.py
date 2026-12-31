@@ -21,7 +21,9 @@ class TranscriptionUnavailable(RuntimeError):
 
 def transcribe(media: Path, model_size: str | None = None, log=print,
                language: str | None = None, vad: bool = True, *,
-               focus_mix: bool = False, allow_fallback: bool = True) -> dict:
+               focus_mix: bool = False, allow_fallback: bool = True,
+               window: tuple[float, float] | None = None, models: dict | None = None,
+               on_segment=None, on_stage=None) -> dict:
     """vad=False for speech under loud music: the voice filter drops it as non-speech."""
     st = get_settings()
     try:
@@ -30,7 +32,15 @@ def transcribe(media: Path, model_size: str | None = None, log=print,
         raise TranscriptionUnavailable(
             "faster-whisper is not installed: pip install -e .[whisper], or supply a transcript file") from e
 
-    audio = _decode_16k_mono(media, focus_mix=True) if focus_mix else _decode_16k_mono(media)
+    # Decode each requested span independently. Never join unrelated speech.
+    if on_stage:
+        on_stage("Audio lesen")
+    opts = {"window": window} if window is not None else {}
+    if focus_mix:
+        opts["focus_mix"] = True
+    audio = _decode_16k_mono(media, **opts)
+    if models is None:
+        models = {}
     sizes = [model_size or st.whisper_model]
     if allow_fallback:
         for fallback in ("base", "tiny"):
@@ -40,11 +50,20 @@ def transcribe(media: Path, model_size: str | None = None, log=print,
     for size in sizes:
         try:
             log(f"transcribing with faster-whisper '{size}' on {st.whisper_device}/{st.whisper_compute}")
-            model = WhisperModel(size, device=st.whisper_device, compute_type=st.whisper_compute)
+            key = (size, st.whisper_device, st.whisper_compute)
+            if key not in models:
+                if on_stage:
+                    on_stage(f"Modell {size} laden")
+                models[key] = WhisperModel(size, device=st.whisper_device, compute_type=st.whisper_compute)
+            model = models[key]
+            if on_stage:
+                on_stage(f"Whisper {size}")
             segments, info = model.transcribe(audio, word_timestamps=True, vad_filter=vad,
                                               language=language, condition_on_previous_text=vad)
             words, segs = [], []
             for seg in segments:
+                if on_segment:
+                    on_segment(seg.end)
                 if not vad and getattr(seg, "no_speech_prob", 0) > 0.6 and seg.avg_logprob < -1.0:
                     continue                    # music the model guessed words for
                 segs.append({"text": seg.text.strip(), "s": round(seg.start, 3), "e": round(seg.end, 3)})
@@ -61,7 +80,8 @@ def transcribe(media: Path, model_size: str | None = None, log=print,
     raise TranscriptionUnavailable(f"all whisper models failed: {last_err}")
 
 
-def _decode_16k_mono(media: Path, *, focus_mix: bool = False):
+def _decode_16k_mono(media: Path, *, focus_mix: bool = False,
+                     window: tuple[float, float] | None = None):
     """Decode with ffmpeg (not PyAV) into the float32 16 kHz mono array Whisper expects."""
     import subprocess
 
@@ -71,8 +91,15 @@ def _decode_16k_mono(media: Path, *, focus_mix: bool = False):
     # This filter only touches the mono recognition buffer, never the published audio.
     filters = ["-af", "highpass=f=110:p=2,equalizer=f=2500:t=q:w=1:g=3,"
                "lowpass=f=7400,dynaudnorm=f=120:g=9:m=8:p=0.9"] if focus_mix else []
+    seek, limit = [], []
+    if window is not None:
+        start, end = window
+        if not 0 <= start < end:
+            raise ValueError("invalid transcription window")
+        seek = ["-ss", f"{start:.3f}"]
+        limit = ["-t", f"{end - start:.3f}"]
     proc = subprocess.run([_bin("ffmpeg"), "-hide_banner", "-nostdin", "-loglevel", "error",
-                           "-i", str(media), "-vn", *filters, "-ac", "1", "-ar", "16000", "-f", "f32le", "-"],
+                           *seek, "-i", str(media), *limit, "-vn", *filters, "-ac", "1", "-ar", "16000", "-f", "f32le", "-"],
                           capture_output=True)
     if proc.returncode != 0:
         raise TranscriptionUnavailable(f"ffmpeg could not decode audio: {proc.stderr[-300:]!r}")

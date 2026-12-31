@@ -399,15 +399,16 @@ def attach(job, active, revision, selection, confirmed):
             raise Problem("Ungültige Schnittliste.") from None
         if len(choice) > 150:
             raise Problem("Zu viele Zeitmarken.")
-        job["cuts"] = plan(
-            Edit(rules=Rules(**r), ranges=choice, offset=active["offset"])
-        )
-        if any(
-            not job["low"] <= round(c["end"] - c["start"], 3) <= job["high"]
-            for c in job["cuts"]
-        ):
-            raise Problem("Schnittliste liegt außerhalb der gewählten Cliplänge.")
-        job["count"] = len(job["cuts"])
+        if any(row.selected for row in choice):
+            job["cuts"] = plan(
+                Edit(rules=Rules(**r), ranges=choice, offset=active["offset"])
+            )
+            if any(
+                not job["low"] <= round(c["end"] - c["start"], 3) <= job["high"]
+                for c in job["cuts"]
+            ):
+                raise Problem("Schnittliste liegt außerhalb der gewählten Cliplänge.")
+            job["count"] = len(job["cuts"])
     job.update(
         brief_id=active["version"],
         rules=r,

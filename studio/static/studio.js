@@ -2,7 +2,7 @@ const { createApp } = Vue
 createApp({
   data: () => ({
     tabs:['Schnittplatz','Kampagnen','Titelanalyse','Verbindungen'],tab:'Schnittplatz',
-    editor:null, timed:false, logo:null, tagInput:'', renderTags:'',
+    cache:true, editor:null, timed:false, logo:null, tagInput:'', renderTags:'',
     edits:{}, storageInput:'', exporting:false, saved:'', autoMetrics:localStorage.getItem('autoMetrics')==='yes', count:1, resetKey:0, useAI:true, hook:'', profile:'speech',whisper:'auto',
     s:{jobs:[],campaigns:[],local:{id:'local',name:'Lokaler Schnitt'}},
     cid:'local', online:false, selected:'', file:'', vis:'private', pending:false, draftTitle:'', draftDescription:'',
@@ -16,9 +16,11 @@ createApp({
     specKey(){return this.cid+'/'+(this.spec?.id||'')},
     dirty(){return !!this.editor&&(!!this.proposal||!!this.logo||JSON.stringify(this.editor.rules)!==JSON.stringify(this.active?.rules)||this.editor.offset!==this.active?.offset)},
     chosen(){return this.editor?.ranges.filter(r=>r.selected)||[]},
+    useCuts(){return this.timed&&this.chosen.length>0},
+    audioLength(){return this.chosen.reduce((sum,c)=>sum+this.lengthOf(c),0)},
     cutError(){
       if(!this.timed||!this.editor)return ''
-      if(!this.chosen.length||this.chosen.length>10)return '1 bis 10 Ausschnitte wählen.'
+      if(this.chosen.length>10)return 'Höchstens 10 Ausschnitte wählen.'
       if(this.chosen.some(row=>!this.validCut(row)))return 'Markierte Zeiten korrigieren oder abwählen.'
       if(this.chosen.some(row=>this.overlap(row)))return 'Die Auswahl enthält Überschneidungen.'
       return ''
@@ -97,6 +99,14 @@ createApp({
         if(this.chosen.length>=10)break
         row.selected=this.validCut(row)&&!this.overlap(row)
       }
+    },
+    clock(value){
+      const seconds=Math.max(0,Math.round(value))
+      const pad=n=>String(n).padStart(2,'0')
+      return (seconds>=3600?Math.floor(seconds/3600)+':':'')+pad(Math.floor(seconds/60)%60)+':'+pad(seconds%60)
+    },
+    clearCache(){
+      if(confirm('Gespeicherte Whisper-Transkripte im aktuellen Videoordner löschen? Clips, Profile und Quelldateien bleiben erhalten.'))this.act('clear_cache',{approved:true})
     },
     elapsed(seconds){return Math.floor(seconds/60)+':'+String(seconds%60).padStart(2,'0')+' min'},
     importBrief(useAI){
@@ -206,9 +216,10 @@ createApp({
     render(event){
       if(this.dirty||this.cutError)return
       const form=new FormData(event.target)
+      form.set('cache',String(this.cache))
       if(this.active){
         form.set('brief_id',this.active.id)
-        if(this.timed)form.set('selection',JSON.stringify(this.chosen))
+        if(this.useCuts)form.set('selection',JSON.stringify(this.chosen))
       }
       for(const field of ['source','voice','sub','vocals'])if(!form.get(field)?.size)form.delete(field)
       this.send('render',form)

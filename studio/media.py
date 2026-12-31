@@ -14,7 +14,7 @@ import httpx
 from clipagent.media import captions, reframe, render, transcribe
 from clipagent.media import ffmpeg as ff
 
-from . import briefing, editorial
+from . import briefing, editorial, transcripts
 from .accounts import Problem
 
 
@@ -263,7 +263,7 @@ def fixture(folder):
     )
 
 
-def recognize(folder, job, duration, progress):
+def recognize(folder, job, duration, progress, *, report=None, source_hash=None):
     sub = folder / "captions.srt"
     if sub.exists():
         progress("Untertitel lesen")
@@ -279,24 +279,100 @@ def recognize(folder, job, duration, progress):
             )
     model = job.get("whisper") or ("medium" if rap else None)
     mode = "Rap · Gesangsspur" if use_vocal else ("Rap · Mix" if rap else "Sprache")
-    progress(
-        f"{mode} · Whisper {model or 'Standard'} auf der CPU · erster Modellabruf kann dauern"
+    source = vocal if use_vocal else folder / "source.mp4"
+    language = job["language"] or None
+    cuts = job.get("cuts") or []
+    windows = [(c["start"], c["end"]) for c in cuts] or [(0.0, duration)]
+    cache = None
+    if job.get("directory") and job.get("cache", True):
+        progress("Transkript-Cache prüfen")
+        cache = transcripts.Cache(
+            folder.parent,
+            source_hash or transcripts.fingerprint(source),
+            model=model,
+            language=language,
+            mode=mode,
+            duration=duration,
+        )
+    results = [cache.read(a, b) if cache else None for a, b in windows]
+    hits = sum(result is not None for result in results)
+    cached = sum(
+        b - a
+        for (a, b), result in zip(windows, results, strict=True)
+        if result is not None
     )
-    transcript = transcribe.transcribe(
-        vocal if use_vocal else folder / "source.mp4",
-        model_size=model,
-        language=job["language"] or None,
-        vad=not rap,
-        focus_mix=rap and not use_vocal,
-        allow_fallback=model is None,
-        log=lambda _: None,
-    )
-    transcript["words"] = repair_timing(transcript["words"], duration)
-    transcript["mode"] = mode
-    return transcript
+    total = sum(b - a for a, b in windows)
+    meter = transcripts.Meter("Whisper", total, cached=cached)
+    if report:
+        report(meter)
+    models = {}
+    used = set()
+    fallback = False
+    done = cached
+    words = []
+    try:
+        for i, ((start, end), result) in enumerate(
+            zip(windows, results, strict=True), 1
+        ):
+            if result is not None:
+                words.extend(result)
+                used.add(cache.model)
+                continue
+            prefix = f"Bereich {i}/{len(windows)}" if cuts else "Gesamte Aufnahme"
+            length = end - start
+            transcript = transcribe.transcribe(
+                source,
+                model_size=model,
+                language=language,
+                vad=not rap,
+                focus_mix=rap and not use_vocal,
+                allow_fallback=model is None,
+                log=lambda _: None,
+                window=(start, end) if cuts else None,
+                models=models,
+                on_stage=lambda stage, p=prefix: progress(f"{p} · {stage}"),
+                on_segment=lambda position, base=done, span=length: meter.advance(
+                    base + min(position, span)
+                ),
+            )
+            used.add(transcript["model"])
+            fallback |= bool(transcript.get("fallback"))
+            # Times from Whisper are relative to the decoded audio. Repair and
+            # bound each window before restoring its original timeline.
+            aligned = []
+            for word in repair_timing(transcript["words"], length):
+                left = max(start, round(start + word["s"], 6))
+                right = min(end, round(start + word["e"], 6))
+                if right > left:
+                    aligned.append(dict(word, s=left, e=right))
+            if (
+                cache
+                and not transcript.get("fallback")
+                and transcript["model"] == cache.model
+            ):
+                cache.save(start, end, aligned)
+            words.extend(aligned)
+            done += length
+            meter.advance(done)
+    finally:
+        if report:
+            report(None)
+        if cache:
+            cache.prune()
+    if hits:
+        mode += f" · {hits}/{len(windows)} aus Cache"
+    if cache and cache.failed:
+        mode += " · Cache nicht verfügbar"
+    return {
+        "words": sorted(words, key=lambda w: w["s"]),
+        "model": ", ".join(sorted(used)),
+        "mode": mode,
+        "fallback": fallback,
+        "cache_hits": hits,
+    }
 
 
-def prepare(folder, job, progress):
+def prepare(folder, job, progress, *, report=None, source_hash=None):
     if job["demo"]:
         fixture(folder)
     elif job.get("source_id"):
@@ -316,7 +392,9 @@ def prepare(folder, job, progress):
         raise Problem(
             "Zeitmarke hinter dem Videoende. Originaldatei und Versatz prüfen."
         )
-    transcript = recognize(folder, job, info.duration, progress)
+    transcript = recognize(
+        folder, job, info.duration, progress, report=report, source_hash=source_hash
+    )
     if cuts:
         progress("Zeitmarken mit Untertiteln abgleichen")
         return (

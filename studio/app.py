@@ -20,7 +20,7 @@ from fastapi.responses import FileResponse, JSONResponse
 from pydantic import BaseModel, Field
 
 from . import accounts as remote
-from . import briefing, editorial, media
+from . import briefing, editorial, media, transcripts
 from .accounts import Problem
 
 ORIGIN = "http://127.0.0.1:8765"
@@ -51,6 +51,7 @@ class Action(BaseModel):
         "discard_batch",
         "scan",
         "cleanup",
+        "clear_cache",
         "reconnect",
         "models",
         "model",
@@ -88,6 +89,7 @@ class Studio:
         self.busy = self.error = ""
         self.models = []
         self.proposal = None
+        self.meter = None
         self.brief_started = None
         self.scan_result = None
         self.stage_prefix = ""
@@ -120,6 +122,7 @@ class Studio:
             return dict(
                 **json.loads(json.dumps(self.data)),
                 proposal=self.proposal,
+                meter=self.meter.snapshot() if self.meter else None,
                 brief_elapsed=int(time.monotonic() - self.brief_started)
                 if self.brief_started is not None
                 else None,
@@ -404,7 +407,11 @@ class Studio:
             data["hook_error"] = str(exc)
             self.save(job, **data)
 
-    def render(self, job):
+    def report(self, meter):
+        with self.lock:
+            self.meter = meter
+
+    def render(self, job, source_hash=None):
         source_folder = self.folder(job)
         template = dict(job)
         with self.lock:
@@ -419,7 +426,11 @@ class Studio:
                     )
                 shutil.copyfile(logo, source_folder / "campaign.png")
             info, transcript, clips, ranker = media.prepare(
-                source_folder, job, self.progress
+                source_folder,
+                job,
+                self.progress,
+                report=self.report,
+                source_hash=source_hash,
             )
             template.pop("cuts", None)
             job.pop("cuts", None)
@@ -436,9 +447,13 @@ class Studio:
                     )
                 self.data["jobs"][1:1] = batch[1:]
                 self.save(job)
+            batch_meter = transcripts.Meter("Stapel", len(batch))
+            if len(batch) > 1:
+                self.report(batch_meter)
             failures = 0
             ai_error = ""
             for index, (item, clip) in enumerate(zip(batch, clips, strict=True), 1):
+                batch_meter.advance(index - 1)
                 self.stage_prefix = (
                     f"Clip {index}/{len(batch)} · " if len(batch) > 1 else ""
                 )
@@ -485,6 +500,7 @@ class Studio:
                     self.save(entry, phase="failed", error=self.message(exc))
             raise
         finally:
+            self.report(None)
             self.stage_prefix = ""
             (source_folder / "campaign.png").unlink(missing_ok=True)
             (source_folder / "vocals.wav").unlink(missing_ok=True)
@@ -712,6 +728,11 @@ class Studio:
             return self.scan()
         if a.action in {"cleanup", "discard", "discard_batch"} and not a.approved:
             raise Problem("Löschen zuerst bestätigen.")
+        if a.action == "clear_cache":
+            if not a.approved:
+                raise Problem("Leeren des Transkript-Caches bestätigen.")
+            transcripts.clear(self.data.get("video_folder") or self.root)
+            return self.save(self.data, cache_cleared=time.time())
         if a.action == "cleanup":
             ids = set(a.ids).intersection((self.scan_result or {}).get("ids", []))
             return self.discard(
@@ -945,6 +966,7 @@ def build(root):
         selection: str = Form("", max_length=100000),
         original: bool = Form(False),
         use_ai: bool = Form(False),
+        cache: bool = Form(True),
         count: int = Form(1, ge=0, le=10),
         rights: bool = Form(),
         low: int = Form(ge=3, le=180),
@@ -990,6 +1012,7 @@ def build(root):
             whisper=None if whisper == "auto" else whisper,
             rights=True,
             use_ai=use_ai,
+            cache=cache,
             count=count,
             source_id=source_id,
             tags=tags.strip(),
@@ -1005,6 +1028,7 @@ def build(root):
         except Problem as exc:
             raise HTTPException(400, str(exc)) from None
         try:
+            source_hash = None
             for f, name, mb in [
                 (source, "source.mp4", 4096),
                 (sub, "captions.srt", 8),
@@ -1015,8 +1039,17 @@ def build(root):
                     if not f.size or f.size > mb * 1024**2:
                         raise HTTPException(400, f"Datei leer oder größer als {mb} MB.")
                     with (folder / name).open("wb") as stream:
-                        shutil.copyfileobj(f.file, stream)
-            studio.start(studio.render, job)
+                        if cache and not sub and f is (vocals or source):
+                            # Fingerprint the recognition input while copying it, without
+                            # another pass over multi-gigabyte source files.
+                            sha = hashlib.sha256()
+                            while chunk := f.file.read(1024**2):
+                                sha.update(chunk)
+                                stream.write(chunk)
+                            source_hash = sha.hexdigest()
+                        else:
+                            shutil.copyfileobj(f.file, stream)
+            studio.start(studio.render, job, source_hash)
         except OSError:
             shutil.rmtree(folder, ignore_errors=True)
             raise HTTPException(

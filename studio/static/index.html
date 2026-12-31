@@ -22,7 +22,15 @@
 <div><small>Aufrufe · Studio</small><b>{{fmt(s.jobs.reduce((sum,j)=>sum+(j.views||0),0))}}</b></div>
 <div><small>CR-Konto · Gutgeschrieben</small><b>{{totals('paid')}}</b><small v-if="s.totals">Offen {{totals('pending')}}</small></div>
 </section>
-<div role="status" v-if="busy" class="notice"><span class="pulse"></span>{{exporting?'MP4 speichern':s.busy||'Übertragen'}} … <strong v-if="s.brief_elapsed!=null">{{elapsed(s.brief_elapsed)}}</strong></div>
+<section v-if="s.busy&&s.meter" class="notice work-meter" aria-label="Fortschritt">
+<div class="line"><strong>{{s.busy}}</strong><b>{{s.meter.percent}} %</b></div>
+<progress :value="s.meter.percent" max="100" :aria-label="s.meter.phase"></progress>
+<div class="line">
+<small v-if="s.meter.phase==='Whisper'">{{clock(s.meter.done)}} / {{clock(s.meter.total)}} Audio<span v-if="s.meter.cached"> · {{clock(s.meter.cached)}} aus Cache</span></small>
+<small v-else>{{s.meter.done}} / {{s.meter.total}} Clips bearbeitet</small>
+<small>{{clock(s.meter.elapsed)}} vergangen · {{s.meter.phase}} {{s.meter.eta===null?'· Restzeit wird ermittelt':s.meter.eta===0?'abgeschlossen':'· noch ca. '+clock(s.meter.eta)}}</small>
+</div></section>
+<div role="status" v-else-if="busy" class="notice"><span class="pulse"></span>{{exporting?'MP4 speichern':s.busy||'Übertragen'}} … <strong v-if="s.brief_elapsed!=null">{{elapsed(s.brief_elapsed)}}</strong></div>
 <div role="alert" v-if="error||s.error" class="notice bad">{{error||s.error}}</div>
 <div v-show="tab==='Schnittplatz'" class="grid">
 <form @submit.prevent="render" ref="form" :key="resetKey" class="panel">
@@ -66,7 +74,7 @@
 <label>Publikum<textarea rows="2" v-model="editor.rules.audience" maxlength="400"></textarea></label>
 <div class="speech-settings"><label>Engagement in %<input type="number" step="any" min="0" max="100" v-model.number="editor.rules.engagement"></label><label>Tage online<input type="number" min="0" max="3650" v-model.number="editor.rules.days"></label></div>
 </details>
-<label class="check"><input type="checkbox" v-model="timed">Schnittliste statt automatischer Auswahl</label>
+<label class="check"><input type="checkbox" v-model="timed">Schnittliste verwenden</label>
 <template v-if="timed">
 <div class="line"><strong>{{chosen.length}} / 10 gewählt</strong><button class="link" type="button" @click="chooseCuts">Bis zu 10 passende wählen</button><button type="button" class="link" @click="editor.ranges.forEach(r=>r.selected=false)">Leeren</button></div>
 <small>Auswahl nach Reihenfolge, Dauer und Überschneidung. Aussage und Übergänge bitte prüfen.</small>
@@ -81,6 +89,8 @@
 <label>Versatz für alle Stellen in Sekunden<input type="number" step="0.001" min="-14400" max="14400" v-model.number="editor.offset"></label>
 <small>Positiv verschiebt den Schnitt nach hinten. Einzelne Zeiten als MM:SS oder H:MM:SS.</small>
 <p v-if="cutError" class="warn">{{cutError}}</p>
+<p v-else-if="useCuts">Nur markierte Stellen · {{clock(audioLength)}} Audio</p>
+<p v-else>Keine Stelle markiert. Für die automatische Auswahl wird die gesamte Aufnahme ausgewertet.</p>
 </template>
 <p v-if="dirty">Vorgaben mit dem Briefing abgleichen und vor dem Schnitt speichern.</p>
 <button type="button" class="wide" @click="saveProfile()">{{dirty?'Profil prüfen & speichern':'Schnittliste speichern'}}</button>
@@ -100,10 +110,10 @@
 <label>Sprache<select name="language"><option value="de">Deutsch</option><option value="en">English</option><option value="auto">Automatisch</option></select></label>
 <label>Min. Sek.<input name="low" type="number" value="15" min="3" max="180" required></label>
 <label>Max. Sek.<input name="high" type="number" value="45" min="3" max="180" required></label></div>
-<label v-if="!timed">Clips aus diesem Video<select name="count" v-model.number="count">
+<label v-if="!useCuts">Clips aus diesem Video<select name="count" v-model.number="count">
 <option :value="0">Automatisch · bis zu 10 Clips</option><option v-for="n in 10" :value="n">{{n===1?'Ein Clip':'Bis zu '+n+' Clips'}}</option>
 </select></label>
-<small v-if="!timed&&count!==1">{{count===0?'Etwa ein Clip je voller Minute. ':''}}Jeder Ausschnitt wird nur einmal verwendet. Je nach Länge und Inhalt können es weniger werden.</small>
+<small v-if="!useCuts&&count!==1">{{count===0?'Etwa ein Clip je voller Minute. ':''}}Jeder Ausschnitt wird nur einmal verwendet. Je nach Länge und Inhalt können es weniger werden.</small>
 <div class="speech-settings">
 <label>Tonspur<select name="profile" v-model="profile"><option value="speech">Gespräch</option><option value="rap">Rap / Musik</option></select></label>
 <label>Whisper-Modell<select name="whisper" v-model="whisper">
@@ -119,6 +129,8 @@
 <small>Nur für die Erkennung. Gleicher Beginn und gleiche Länge wie das Video, inklusive Intro. Max. 1 GiB.</small>
 </div>
 <label>{{cid==='local'?'Eigene Hashtags (optional)':'Pflichttext & Hashtags'}}<input :key="specKey" v-model="renderTags" name="tags" placeholder="@Marke #Kampagne" maxlength="400"></label>
+<label class="check"><input type="checkbox" v-model="cache">Whisper-Transkripte lokal zwischenspeichern und wiederverwenden</label>
+<small v-if="!cutError">{{useCuts?clock(audioLength)+' ausgewählt':'Automatische Auswahl aus der gesamten Aufnahme'}} · Eine Untertiteldatei überspringt Whisper.</small>
 <details><summary>Untertitel & Ausschlüsse{{cid!=='local'?' · Werbehinweis':''}}</summary>
 <label>Untertitel statt Whisper<input name="sub" type="file" accept=".srt,.vtt"></label>
 <label v-if="cid!=='local'">Gesprochene Werbung am Anfang · WAV unter 10 s<input name="voice" type="file" accept=".wav"></label>
@@ -133,7 +145,7 @@
 <label class="check"><input type="checkbox" required name="rights" value="true">Ich darf die Quelle beziehen, bearbeiten und {{cid==='local'?'für meinen Clip':'für diese Kampagne'}} verwenden.</label>
 <p class="storage">Videoordner · {{s.video_folder||s.default_folder}} <button type="button" class="link" @click="tab='Verbindungen'">Ändern</button></p>
 <p v-if="active">Vor dem Schnitt den gesprochenen Werbehinweis prüfen oder oben als WAV ergänzen.</p>
-<button class="primary wide" :disabled="busy||dirty||!!cutError||!spec&&isPodcast(campaign)">{{timed?chosen.length+' Ausschnitte erstellen':count===1?'Vorschau erstellen':'Stapel erstellen'}} &nbsp; →</button>
+<button class="primary wide" :disabled="busy||dirty||!!cutError||!spec&&isPodcast(campaign)">{{useCuts?(chosen.length===1?'1 Ausschnitt erstellen':chosen.length+' Ausschnitte erstellen'):count===1?'Vorschau erstellen':'Stapel erstellen'}} &nbsp; →</button>
 </form>
 <section class="panel"><div class="line"><h2>Vorschau</h2><small>1080 × 1920</small></div>
 <details class="cleanup" v-if="jobs.length||s.scan"><summary>Clipliste aufräumen</summary>
@@ -268,6 +280,10 @@
 <div class="row"><div><h3>YouTube · {{s.channel?.name || 'Nicht verbunden'}}</h3>
 <p>In Google Cloud die YouTube Data API v3 aktivieren. OAuth-Client vom Typ Desktop erstellen und die JSON-Datei unter <code>%LOCALAPPDATA%\ClipSmelt\Studio\youtube-client.json</code> speichern. Anschließend den Zielkanal auswählen.</p></div>
 <button :disabled="busy||!s.google" @click="act('youtube')">Kanal verbinden</button></div>
+<div class="row"><div><h3>Transkript-Cache</h3>
+<p>Im aktuellen Videoordner · bis 256 MiB. Gespeichert werden Wörter und Zeitmarken. Beim Löschen einzelner Clips bleibt der Cache erhalten.</p>
+<small v-if="s.cache_cleared">Zuletzt geleert · {{stamp(s.cache_cleared)}}</small></div>
+<button type="button" :disabled="busy" @click="clearCache">Cache leeren</button></div>
 <div class="row"><div><h3>Whisper · CPU / INT8</h3><p>Ohne Untertiteldatei wird das Sprachmodell beim ersten Schnitt heruntergeladen. Erkennung und Rendering laufen lokal.</p></div></div>
 <div class="row"><div><h3>{{s.magnitude?'Magnitude · lokal auf Port 10100':'Lokaler Modellserver'}}</h3>
 <p>Starte Magnitude Desktop und lade ein Chatmodell. Die automatische Auswahl bevorzugt Glimmer. Ohne laufendes Modell bleibt der manuelle Schnitt verfügbar.</p>
