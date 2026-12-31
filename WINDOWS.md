@@ -17,6 +17,18 @@ winget install --id Gyan.FFmpeg -e
 
 Der Launcher prüft die Voraussetzungen und installiert beim ersten Start Abhängigkeiten aus PyPI. Kein Docker, Node oder CUDA erforderlich. Die nachfolgenden Einstellungen gelten nur für das Studio. Das ursprüngliche `agent`-Programm hat einen anderen Datenspeicher und eigene Regeln für den Livebetrieb. Starte beide Programme nicht gleichzeitig für dieselben Kampagnen. Der ursprüngliche Schalter `DRY_RUN` steuert das Studio nicht. Hier lösen nur bestätigte Aktionen Uploads oder Einreichungen aus, auch ein privater Testupload überträgt das Video an Google.
 
+## Falls Python 3.12 bei der Einrichtung abstürzt
+
+Bei einem Abbruch von ensurepip mit Status 3221225477 kannst du auf eine bereits vorhandene 64-Bit-Installation von Python 3.13 ausweichen. Führe im Projektordner folgenden Befehl aus.
+
+~~~powershell
+.\Start-Studio.cmd 3.13
+~~~
+
+Dieser Start verwendet eine separate Umgebung in `.venv-studio-313`. Die vorhandene `.venv-studio` bleibt erhalten. Der Starter verwendet bevorzugt `uv.exe` aus dem Suchpfad. Andernfalls verwendet er pip von Python 3.13 mit der neuen Umgebung als Ziel. Falls auch dort pip fehlt, versucht er ensurepip innerhalb der neuen Umgebung.
+
+Nach erfolgreicher Einrichtung verwendet auch der Doppelklick die 3.13-Umgebung. Mit `.\Start-Studio.cmd 3.12` lässt sich wieder der bisherige Standardweg aufrufen. Beide Varianten verwenden dieselben lokalen Studio-Daten.
+
 ## Eigene Aufnahme ausprobieren
 
 - Unter **Schnittplatz** die lokale Auswahl stehen lassen, Video mit Ton wählen und die zulässige Cliplänge einstellen. Die Quelle muss mindestens der Mindestlänge entsprechen. Grenze pro lokaler Datei 4 GiB und vier Stunden. Bei YouTube-Quellen nur freigegebene Downloads mit der elfstelligen Video-ID anstoßen. Falls der Abruf mit yt-dlp scheitert, die vom Urheber bereitgestellte Originaldatei wählen.
@@ -76,3 +88,10 @@ Nach dem ersten Start im Repository testen. Die Suite nutzt FFmpeg und simuliert
 .\.venv-studio\Scripts\python.exe -m pip install pytest
 .\.venv-studio\Scripts\python.exe -m pytest -q studio
 ```
+
+In der alternativen Umgebung mit uv lauten die Testbefehle wie folgt.
+
+~~~powershell
+uv pip install --python .\.venv-studio-313\Scripts\python.exe pytest
+.\.venv-studio-313\Scripts\python.exe -m pytest -q studio
+~~~

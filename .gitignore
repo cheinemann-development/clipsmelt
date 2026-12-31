@@ -27,6 +27,7 @@ docs/*
 
 # Local Windows studio
 .venv-studio/
+.venv-studio-313/
 youtube-client.json
 *.dpapi
 .ruff_cache/
