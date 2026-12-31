@@ -352,7 +352,7 @@ def channel(service):
     return {"id": cid, "name": title}
 
 
-def upload(service, path, title, description, visibility, synthetic):
+def upload(service, path, title, description, visibility, synthetic, *, sponsored):
     from googleapiclient.http import MediaFileUpload
 
     request = service.videos().insert(
@@ -365,7 +365,7 @@ def upload(service, path, title, description, visibility, synthetic):
                 "selfDeclaredMadeForKids": False,
                 "containsSyntheticMedia": synthetic,
             },
-            "paidProductPlacementDetails": {"hasPaidProductPlacement": True},
+            "paidProductPlacementDetails": {"hasPaidProductPlacement": sponsored},
         },
         media_body=MediaFileUpload(
             str(path), mimetype="video/mp4", chunksize=8388608, resumable=True
@@ -378,20 +378,37 @@ def upload(service, path, title, description, visibility, synthetic):
 
 
 def details(service, video_id):
-    items = (
-        service.videos()
-        .list(id=video_id, part="status,statistics,snippet,paidProductPlacementDetails")
-        .execute()["items"]
+    stats = next(
+        (stats for vid, stats in video_stats(service, [video_id]) if vid == video_id),
+        None,
     )
-    if not items:
+    if stats is None:
         raise Problem("YouTube meldet noch keine Videodaten. Später erneut prüfen.")
-    v = items[0]
-    return {
-        "visibility": v["status"]["privacyStatus"],
-        "processing": v["status"]["uploadStatus"],
-        "paid": v.get("paidProductPlacementDetails", {}).get(
-            "hasPaidProductPlacement", False
-        ),
-        "channel": v["snippet"]["channelId"],
-        "views": int(v.get("statistics", {}).get("viewCount", 0)),
-    }
+    return stats
+
+
+def video_stats(service, ids):
+    for offset in range(0, len(ids), 50):
+        response = (
+            service.videos()
+            .list(
+                id=",".join(ids[offset : offset + 50]),
+                part="status,statistics,snippet,paidProductPlacementDetails",
+            )
+            .execute()
+        )
+        for v in response.get("items", []):
+            views = v.get("statistics", {}).get("viewCount")
+            yield (
+                v["id"],
+                {
+                    "visibility": v["status"]["privacyStatus"],
+                    "processing": v["status"]["uploadStatus"],
+                    "paid": v.get("paidProductPlacementDetails", {}).get(
+                        "hasPaidProductPlacement", False
+                    ),
+                    "channel": v["snippet"]["channelId"],
+                    "actual_title": v["snippet"].get("title"),
+                    "views": int(views) if views is not None else None,
+                },
+            )

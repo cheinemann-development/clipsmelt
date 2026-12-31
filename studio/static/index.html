@@ -19,14 +19,15 @@
 <section class="metrics">
 <div><small>Aktive Kampagnen</small><b>{{s.synced?s.campaigns.length:'–'}}</b></div>
 <div><small>Vorschauen</small><b>{{jobs.filter(j=>j.phase==='preview'&&!j.demo).length}}</b></div>
-<div><small>Aufrufe · Studio</small><b>{{fmt(jobs.reduce((sum,j)=>sum+(j.views||0),0))}}</b></div>
+<div><small>Aufrufe · Studio</small><b>{{fmt(s.jobs.reduce((sum,j)=>sum+(j.views||0),0))}}</b></div>
 <div><small>CR-Konto · Gutgeschrieben</small><b>{{totals('paid')}}</b><small v-if="s.totals">Offen {{totals('pending')}}</small></div>
 </section>
-<div role="status" v-if="busy" class="notice"><span class="pulse"></span>{{s.busy||'Übertragen'}} …</div>
+<div role="status" v-if="busy" class="notice"><span class="pulse"></span>{{exporting?'MP4 speichern':s.busy||'Übertragen'}} …</div>
 <div role="alert" v-if="error||s.error" class="notice bad">{{error||s.error}}</div>
-<div v-if="tab==='Schnittplatz'" class="grid">
-<form @submit.prevent="render" ref="form" class="panel">
-<div class="line"><h2>Neuer Clip</h2><button class="link" type="button" :disabled="busy" @click="act('demo')">▷ Testclip erzeugen</button></div>
+<div v-show="tab==='Schnittplatz'" class="grid">
+<form @submit.prevent="render" ref="form" :key="resetKey" class="panel">
+<div class="line"><h2>Neuer Clip</h2><button type="button" class="reset" :disabled="busy" @click="resetEditor">↺ Schnittplatz zurücksetzen</button></div>
+<div class="line"><button class="link" type="button" :disabled="busy" @click="act('demo')">▷ Testclip erzeugen</button></div>
 <label>Kampagne<select name="campaign" v-model="cid">
 <option v-for="c in [...s.campaigns,s.local]" :value="c.id">{{c.name}} {{rate(c)}}</option>
 </select></label>
@@ -41,6 +42,10 @@
 <label>Sprache<select name="language"><option value="de">Deutsch</option><option value="en">English</option><option value="auto">Automatisch</option></select></label>
 <label>Min. Sek.<input name="low" type="number" value="15" min="3" max="180" required></label>
 <label>Max. Sek.<input name="high" type="number" value="45" min="3" max="180" required></label></div>
+<label>Clips aus diesem Video<select name="count" v-model.number="count">
+<option :value="0">Automatisch · bis zu 10 Clips</option><option v-for="n in 10" :value="n">{{n===1?'Ein Clip':'Bis zu '+n+' Clips'}}</option>
+</select></label>
+<small v-if="count!==1">{{count===0?'Etwa ein Clip je voller Minute. ':''}}Jeder Ausschnitt wird nur einmal verwendet. Je nach Länge und Inhalt können es weniger werden.</small>
 <div class="speech-settings">
 <label>Tonspur<select name="profile" v-model="profile"><option value="speech">Gespräch</option><option value="rap">Rap / Musik</option></select></label>
 <label>Whisper-Modell<select name="whisper" v-model="whisper">
@@ -55,22 +60,41 @@
 <label>Separate Gesangsspur (optional)<input name="vocals" type="file" accept=".wav,.flac,.mp3,.m4a,.ogg"></label>
 <small>Nur für die Erkennung. Gleicher Beginn und gleiche Länge wie das Video, inklusive Intro. Max. 1 GiB.</small>
 </div>
-<label>Pflichttext &amp; Hashtags<input name="tags" placeholder="@Marke #Kampagne" maxlength="400"></label>
-<details><summary>Untertitel, Werbehinweis & Ausschlüsse</summary>
+<label>{{cid==='local'?'Eigene Hashtags (optional)':'Pflichttext & Hashtags'}}<input :key="cid" name="tags" placeholder="@Marke #Kampagne" maxlength="400"></label>
+<details><summary>Untertitel & Ausschlüsse{{cid!=='local'?' · Werbehinweis':''}}</summary>
 <label>Untertitel statt Whisper<input name="sub" type="file" accept=".srt,.vtt"></label>
-<label>Gesprochene Werbung am Anfang · WAV unter 10 s<input name="voice" type="file" accept=".wav"></label>
+<label v-if="cid!=='local'">Gesprochene Werbung am Anfang · WAV unter 10 s<input name="voice" type="file" accept=".wav"></label>
 <label>Begriffe ausschließen<input name="exclude" maxlength="500" placeholder="Durch Kommas trennen"></label>
 </details>
-<label class="check"><input type="checkbox" required name="rights" value="true">Ich darf die Quelle beziehen, bearbeiten und für diese Kampagne verwenden.</label>
-<button class="primary wide" :disabled="busy">Vorschau erstellen &nbsp; →</button>
+<div class="ai-box">
+<label class="check"><input type="checkbox" name="use_ai" value="true" v-model="useAI"><strong>{{s.magnitude?'Magnitude':'Lokale KI'}} · Titel &amp; Einstieg erstellen</strong></label>
+<p v-if="useAI">Fünf Titel, Beschreibung, Hashtags und ein Einstieg im Bild für die ersten zwei Sekunden. Text und Briefing gehen an das lokale Modell.</p>
+<p v-if="cid==='local'">Eigenes Video · ohne Werbekennzeichnung · privater Testupload</p>
+<p v-else>Kampagnenclip · mit Werbekennzeichnung im Bild und auf YouTube</p>
+</div>
+<label class="check"><input type="checkbox" required name="rights" value="true">Ich darf die Quelle beziehen, bearbeiten und {{cid==='local'?'für meinen Clip':'für diese Kampagne'}} verwenden.</label>
+<p class="storage">Videoordner · {{s.video_folder||s.default_folder}} <button type="button" class="link" @click="tab='Verbindungen'">Ändern</button></p>
+<button class="primary wide" :disabled="busy">{{count===1?'Vorschau erstellen':'Stapel erstellen'}} &nbsp; →</button>
 </form>
 <section class="panel"><div class="line"><h2>Vorschau</h2><small>1080 × 1920</small></div>
+<details class="cleanup" v-if="jobs.length||s.scan"><summary>Clipliste aufräumen</summary>
+<button type="button" class="link" :disabled="busy" @click="act('scan')">Fehlende Ordner suchen</button>
+<template v-if="s.scan"><p>{{s.scan.ids.length}} fehlende Clipordner · {{s.scan.offline}} nicht prüfbar</p>
+<p v-for="j in jobs.filter(j=>s.scan.ids.includes(j.id))">{{j.title||j.campaign.name}} · {{stamp(j.created)}}</p>
+<button v-if="s.scan.ids.length" type="button" :disabled="busy" @click="cleanup">Fehlende Einträge entfernen</button></template></details>
+<select v-if="jobs.length" aria-label="Clip wechseln" v-model="selected"><option v-if="!job" value="blank" disabled>Gespeicherten Clip öffnen …</option><option v-for="j in jobs" :value="j.id">{{j.demo?'Testclip':j.campaign.name}} · {{stamp(j.created)}} {{j.total>1?' · '+j.position+'/'+j.total:''}}</option></select>
 <div v-if="!job" class="empty"><div class="frame"><div class="play">▷</div><div class="track"></div></div>
 <h3>Hier erscheint dein Short</h3><p>Starte mit dem Testclip oder wähle ein Video.<br>Jeder Upload braucht deine Freigabe.</p></div>
 <template v-else>
-<select aria-label="Clip wechseln" v-model="selected"><option v-for="j in jobs" :value="j.id">{{j.demo?'Testclip':j.campaign.name}} · {{stamp(j.created)}}</option></select>
+
+<div v-if="job.count!==undefined&&job.count!==1&&job.total" class="batch">
+<small>{{job.total}} {{job.total===1?'Ausschnitt':'Ausschnitte'}} ausgewählt · {{batch.filter(j=>j.fingerprint).length}} verfügbar</small>
+<div class="batch-list"><button v-for="j in batch" :key="j.id" type="button" :class="{warn:j.phase==='failed'}" :aria-pressed="j.id===job.id" @click="selected=j.id">{{j.position}} · {{j.phase==='failed'?'Fehler':j.fingerprint?j.start+' s':'…'}}</button></div>
+<button v-if="batch.length>1" type="button" class="link" :disabled="busy||changedHook" @click="exportBatch">Stapel speichern …</button>
+<button v-if="batch.length>1" type="button" class="link warn" :disabled="busy" @click="discard(true)">Stapel lokal löschen</button>
+<p v-if="job.last_export">Letzter Export · {{job.last_export}}</p></div>
 <div class="result">
-<video v-if="job.fingerprint" :src="'/video/'+job.id" controls preload="metadata" playsinline></video>
+<video ref="player" v-if="job.fingerprint" :src="'/video/'+job.id+'?v='+job.fingerprint" controls preload="metadata" playsinline></video>
 <div><span class="badge">{{phases[job.phase]}}</span>
 <h3>{{job.title || job.campaign.name}}</h3>
 <p v-if="job.duration">{{job.duration}} s · ab {{job.start}} s<br>{{job.recognition}} {{job.speech}}<br>{{job.ranker}}</p>
@@ -82,22 +106,56 @@
 <p v-if="job.receipt">{{job.review}}<br>{{job.receipt}}</p>
 <p v-else-if="job.requested==='public'">{{left(job)}} Min. für die Einreichung</p>
 <button :disabled="busy" @click="act('refresh')">Status prüfen</button>
-<button v-if="!job.receipt&&job.requested==='public'" :disabled="busy||!left(job)" @click="submit">Jetzt einreichen</button>
+<button v-if="!job.receipt&&job.requested==='public'" :disabled="busy||!left(job)" @click="submit(job.id)">Jetzt einreichen</button>
 </template>
-<button v-if="['failed','preview'].includes(job.phase)" class="link" :disabled="busy" @click="discard">Lokal verwerfen</button>
+<button type="button" v-if="job.fingerprint" :disabled="busy" @click="saveVideo">Speichern unter …</button>
+<small v-if="saved">{{saved}}</small>
+<button v-if="!['rendering','uploading'].includes(job.phase)" class="link warn" :disabled="busy" @click="discard(false)">Clip lokal löschen</button>
 </div></div>
 <details v-if="job.text"><summary>Transkript der Passage</summary><p>{{job.text}}</p></details>
 <template v-if="job.phase==='preview'&&!job.demo">
-<button v-if="!s.channel" class="wide" @click="tab='Verbindungen'">YouTube verbinden →</button>
-<form v-else @submit.prevent="upload" :key="job.id">
-<label>Titel<input name="title" v-model="draftTitle" maxlength="100" required></label>
-<label>Beschreibung · Pflichttext am Anfang beibehalten<textarea name="description" rows="3" v-model="draftDescription" maxlength="4500" required></textarea></label>
-<label>Sichtbarkeit auf {{s.channel.name}}<select v-model="vis"><option value="private">Privat · Testupload</option><option v-if="job.campaign.id!=='local'&&s.can_submit" value="public">Öffentlich</option></select></label>
+<p v-if="legacy" class="warn">Diese ältere Vorschau enthält bereits Werbung im Bild. Bitte die Quelle noch einmal als eigenen Clip schneiden.</p>
+<form v-else @submit.prevent="upload" :key="draftKey">
+<fieldset :disabled="busy">
+<div v-if="job.base_hash" class="ai-box">
+<div class="line"><strong>{{s.magnitude?'Magnitude':'Lokale KI'}}</strong><button type="button" class="link" @click="generate">{{job.draft?'Neu vorschlagen':'Vorschläge erstellen'}}</button></div>
+<p class="warn" v-if="job.ai_error||job.hook_error">{{job.ai_error||job.hook_error}}</p>
+<template v-if="job.draft">
+<small>{{job.draft.model}}</small>
+<button v-for="(title,i) in job.draft.titles" type="button" class="pick" :key="i" :aria-pressed="draftTitle===title" @click="draftTitle=title">
+<small>{{job.draft.styles[i]}} <b v-if="i+1===job.draft.best"> · Empfehlung</b></small>{{title}}
+</button>
+<p><strong>Warum Nr. {{job.draft.best}}?</strong> {{job.draft.reason}}</p>
+</template>
+<p v-else>Du kannst den Entwurf auch von Hand bearbeiten.</p>
+<label>Einstieg im Video · 0–2 Sekunden<input maxlength="48" v-model="hook" placeholder="Ohne Einblender"></label>
+<div class="line" v-if="changedHook||job.hook">
+<button type="button" class="link" @click="hook=changedHook?job.hook:''">{{changedHook?'Zurücksetzen':'Einblender entfernen'}}</button>
+<button type="button" v-if="changedHook" @click="updateHook">{{hook.trim()?'Einstieg rendern':'Ohne Einstieg übernehmen'}}</button>
+</div>
+<small v-if="changedHook" class="warn">Vor dem Upload die Änderung übernehmen oder zurücksetzen.</small>
+</div>
+<label>Titel · {{draftTitle.length}}/100<input name="title" v-model="draftTitle" maxlength="100" required></label>
+<label>Beschreibung &amp; Hashtags<textarea name="description" rows="5" v-model="draftDescription" maxlength="4500" :required="!own"></textarea></label>
+<template v-if="!own">
+<p class="warn" v-if="missingPrefix">Pflichttext am Anfang wiederherstellen. Danach eine neue Zeile beginnen.</p>
+<details><summary>Briefing &amp; Pflichttext</summary><p>{{job.campaign.brief||'Kein Briefing übermittelt.'}}</p><p>{{job.prefix??job.description}}</p></details>
+<div class="ai-box">
+<div class="line"><strong>Briefing prüfen</strong><button type="button" class="link" v-if="job.campaign.brief&&job.base_hash" :disabled="changedHook||!draftTitle.trim()" @click="review">Entwurf prüfen</button></div>
+<p v-if="reviewed&&job.copy_review.text">{{job.copy_review.text}}</p>
+<p v-else-if="job.copy_review" class="warn">Entwurf geändert. Prüfung bitte aktualisieren.</p>
+<small>Die KI prüft nur vorliegende Texte. Bild, Ton und vollständige Regeln im Creator-Konto selbst prüfen.</small>
+</div>
+</template>
+<button v-if="!s.channel" type="button" class="wide" @click="tab='Verbindungen'">YouTube verbinden →</button>
+<template v-else>
+<label>Sichtbarkeit auf {{s.channel.name}}<select v-model="vis"><option value="private">Privat · Testupload</option><option v-if="!own&&s.can_submit" value="public">Öffentlich</option></select></label>
 <label class="check"><input type="checkbox" name="synthetic">Realistisch veränderte oder synthetische Inhalte</label>
 <label v-if="vis==='public'" class="check"><input type="checkbox" name="submit">Direkt nach der Veröffentlichung bei Content Rewards einreichen</label>
-<label class="check"><input type="checkbox" required>Ich habe den Clip, alle Rechte, das aktuelle Briefing, nötige Vorabfreigaben und die gesprochene sowie sichtbare Werbung geprüft. Kein Kinderinhalt.</label>
-<button class="primary wide" :disabled="busy">{{vis==='public'?'Öffentlich posten':'Privat hochladen'}}</button>
-</form></template>
+<label class="check"><input :key="[draftTitle,draftDescription,job.fingerprint,s.channel.id,vis].join('/')" type="checkbox" required>{{own?'Ich habe Clip und Rechte geprüft. Keine bezahlte Produktplatzierung und kein Kinderinhalt.':'Ich habe den Clip, alle Rechte, das aktuelle Briefing, nötige Vorabfreigaben und die gesprochene sowie sichtbare Werbung geprüft. Kein Kinderinhalt.'}}</label>
+<button class="primary wide" :disabled="busy||changedHook||!!missingPrefix||!draftTitle.trim()">{{vis==='public'?'Öffentlich posten':'Privat hochladen'}}</button>
+</template>
+</fieldset></form></template>
 </template>
 </section></div>
 <section v-if="tab==='Kampagnen'" class="panel">
@@ -107,14 +165,39 @@
 <button v-if="top" class="primary" @click="cid=top.id;tab=tabs[0]">Höchsten USD-CPM auswählen · {{top.name}} →</button>
 <div v-for="c in s.campaigns" :key="c.id" class="row"><div><h3>{{c.name}}</h3><b>{{rate(c)}}</b><p v-if="c.minimum">Mindestens {{fmt(c.minimum)}} Aufrufe</p><p>{{c.brief}}</p></div><button @click="cid=c.id; tab=tabs[0]">Auswählen →</button></div>
 <p v-if="!s.campaigns.length">{{s.synced?'Keine aktiven YouTube-Kampagnen gefunden.':'Mit Content Rewards abgleichen, um deine Kampagnen zu laden.'}}</p></section>
+<section v-if="tab==='Titelanalyse'" class="panel">
+<details v-if="s.jobs.some(j=>j.removed)"><summary>Lokal entfernte Uploads</summary>
+<div v-for="j in s.jobs.filter(j=>j.removed)" class="row"><div>{{j.title}} · {{phases[j.phase]}}<p v-if="j.receipt">{{j.review}} · {{j.receipt}}</p>
+<a v-if="j.video" :href="j.url" target="_blank" rel="noopener">Auf YouTube öffnen ↗</a></div>
+<button v-if="j.video" :disabled="busy" @click="act('refresh',{job:j.id})">Status prüfen</button>
+<button v-if="j.video&&!j.receipt&&j.requested==='public'&&left(j)" :disabled="busy" @click="submit(j.id)">Jetzt einreichen</button></div></details>
+<div class="line"><h2>{{s.channel?.name||'YouTube'}} · Öffentliche Studio-Uploads</h2>
+<button :disabled="busy||!publicJobs.length" @click="act('metrics')">Aufrufe aktualisieren</button></div>
+<p>Verglichen wird je Clip die erste Messung 24 bis 48 Stunden nach dem Upload. In diesem Zeitraum einmal aktualisieren oder die automatische Messung einschalten. Private Tests zählen nicht. Die Aufrufe hängen auch vom Inhalt und der Zielgruppe ab.</p>
+<label class="check"><input type="checkbox" v-model="autoMetrics">Aufrufe für fällige Messungen bei geöffnetem Studio automatisch abrufen</label>
+<div v-for="g in s.history" class="row"><strong>{{g.style}}</strong><div>{{g.count}} Clips · Median {{fmt(g.median)}} Aufrufe</div></div>
+<p v-if="!s.history?.length">Noch keine vergleichbaren Messungen für diesen Kanal.</p>
+<small>Ab drei Messungen pro vorgeschlagenem Titelstil erhält die lokale KI dessen Median als Orientierung für neue Entwürfe.</small>
+<div v-for="j in publicJobs" class="row"><div><strong>{{j.title}}</strong><p>{{stamp(j.sent)}} · {{j.sample?j.sample.style+' · '+fmt(j.sample.views)+' im Vergleich':s.now-j.sent>=172800?'Keine passende Messung':s.now-j.sent>=86400?'Jetzt aktualisieren':'Messung ab '+stamp(j.sent+86400)}}</p></div><div>{{j.views==null?'–':fmt(j.views)}} Aufrufe<small v-if="j.checked"><br>{{stamp(j.checked)}}</small></div></div>
+</section>
 <section v-if="tab==='Verbindungen'" class="panel">
 <h2>Lokale Einrichtung</h2>
+<form class="row storage" @submit.prevent="act('storage',{directory:storageInput})">
+<div><h3>Videoordner</h3>
+<p>Aktuell · {{s.video_folder||s.default_folder}}</p>
+<label>Neuer Speicherort für Videos und Arbeitsdateien<input name="directory" v-model="storageInput" placeholder="D:\ClipSmelt" maxlength="1024"></label>
+<p>Der Ordner wird bei Bedarf angelegt. Bestehende Clips bleiben am bisherigen Ort. Leer speichern für den Standardordner.</p></div>
+<button :disabled="busy">Ordner speichern</button></form>
 <div class="row"><div><h3>Content Rewards</h3><p>Mit dem persönlichen Konto anmelden. Für Einreichungen „Read and write“ auswählen. Die Statistik zu Gutschriften gilt für das gesamte Creator-Konto.</p></div><div><button :disabled="busy" @click="sync">Abgleichen</button> <button class="link" v-if="s.synced" :disabled="busy" @click="reconnect">Neu anmelden</button></div></div>
 <div class="row"><div><h3>YouTube · {{s.channel?.name || 'Nicht verbunden'}}</h3>
 <p>In Google Cloud die YouTube Data API v3 aktivieren. OAuth-Client vom Typ Desktop erstellen und die JSON-Datei unter <code>%LOCALAPPDATA%\ClipSmelt\Studio\youtube-client.json</code> speichern. Anschließend den Zielkanal auswählen.</p></div>
 <button :disabled="busy||!s.google" @click="act('youtube')">Kanal verbinden</button></div>
 <div class="row"><div><h3>Whisper · CPU / INT8</h3><p>Ohne Untertiteldatei wird das Sprachmodell beim ersten Schnitt heruntergeladen. Erkennung und Rendering laufen lokal.</p></div></div>
-<div class="row"><div><h3>Lokale KI · {{s.ai?'konfiguriert':'optional'}}</h3><p>Mit STUDIO_AI lässt sich ein lokaler OpenAI-kompatibler Endpunkt einbinden. Ohne Modell bewertet das Studio Sprache, Lautstärke und Satzgrenzen.</p></div></div>
+<div class="row"><div><h3>{{s.magnitude?'Magnitude · lokal auf Port 10100':'Lokaler Modellserver'}}</h3>
+<p>Starte Magnitude Desktop und lade ein Chatmodell. Die automatische Auswahl bevorzugt Glimmer. Ohne laufendes Modell bleibt der manuelle Schnitt verfügbar.</p>
+<label v-if="s.models?.length||s.model">Modell für Entwürfe und Prüfung<select :disabled="busy" :value="s.model||''" @change="act('model',{model:$event.target.value})"><option value="">Automatisch</option><option v-if="s.model&&!s.models?.includes(s.model)" :value="s.model">{{s.model}}</option><option v-for="m in s.models" :value="m">{{m}}</option></select></label>
+<small v-if="s.models?.length">{{s.models.length}} lokale Modelle gefunden</small></div>
+<button :disabled="busy" @click="act('models')">Modelle laden</button></div>
 </section>
 <footer>ClipSmelt Studio &nbsp; / &nbsp; Windows &nbsp; · &nbsp; Lokale Vorschau mit manueller Freigabe</footer>
 </main></div></body></html>

@@ -34,8 +34,22 @@ Nach erfolgreicher Einrichtung verwendet auch der Doppelklick die 3.13-Umgebung.
 - Unter **Schnittplatz** die lokale Auswahl stehen lassen, Video mit Ton wählen und die zulässige Cliplänge einstellen. Die Quelle muss mindestens der Mindestlänge entsprechen. Grenze pro lokaler Datei 4 GiB und vier Stunden. Bei YouTube-Quellen nur freigegebene Downloads mit der elfstelligen Video-ID anstoßen. Falls der Abruf mit yt-dlp scheitert, die vom Urheber bereitgestellte Originaldatei wählen.
 - Für Deutsch und Englisch die Sprache auswählen. Ein SRT oder VTT mit Zeitmarken im Format `HH:MM:SS.mmm` ersetzt die Spracherkennung. Im Profil **Gespräch** verwendet die automatische Auswahl normalerweise small. Bei Problemen probiert sie base und tiny und meldet das Ersatzmodell in der Vorschau. Die Verarbeitung läuft auf der CPU mit INT8.
 - Die Auswahl bewertet Sprechdichte, Satzgrenzen, Fragen und Lautstärke. Die Liste der ausgeschlossenen Begriffe ist ein einfacher Textfilter. Inhalt, Rechte und die vollständigen Kampagnenregeln manuell prüfen. Kampagnenvorgaben wie Länge, Tags und Sperrbegriffe aus dem aktuellen Briefing eintragen.
-- Das Studio exportiert pro Auftrag einen Clip mit eingebrannten Untertiteln, sichtbarer Werbung und normalisiertem Ton. Unter **Untertitel, Werbehinweis & Ausschlüsse** kannst du eine eigene kurze, gesprochene Werbekennzeichnung im WAV-Format einmischen. Ohne WAV muss der gesprochene Hinweis bereits im gewählten Ausschnitt enthalten sein. Vor Freigabe anhören. Maßgeblich sind [die Vorgaben von Content Rewards](https://contentrewards.com/ftc-compliance) und das Briefing.
-- Den Clip über das Kontextmenü des Videoplayers speichern oder im lokalen Studio-Ordner die jeweilige Datei `clip.mp4` verwenden. **Lokal verwerfen** löscht die Vorschau und ihre Arbeitsdateien nach Rückfrage.
+- **Lokaler Schnitt** ist für eigene Aufnahmen ohne bezahlte Produktplatzierung gedacht. Das Studio brennt Untertitel ein, normalisiert den Ton und setzt weder eine Werbeeinblendung noch eine automatische Werbezeile. Die YouTube-Angabe für bezahlte Produktplatzierung ist aus. Alte lokale Vorschauen mit eingebrannter Werbung bitte aus der Quelle neu schneiden. Bestehende Uploads bleiben unverändert.
+- Für **Kampagnen** bleiben der Hinweis im Bild, der Pflichttext am Anfang der Beschreibung und die Werbekennzeichnung beim Upload aktiv. Unter **Untertitel & Ausschlüsse · Werbehinweis** lässt sich eine kurze WAV-Datei mit dem gesprochenen Hinweis einmischen. Ohne WAV muss der gesprochene Hinweis bereits im gewählten Ausschnitt enthalten sein. Jeden Clip vor Freigabe anhören. Maßgeblich sind [die Vorgaben von Content Rewards](https://contentrewards.com/ftc-compliance) und das Briefing.
+
+## Stapel aus einer Aufnahme
+
+1. Im Schnittplatz unter **Clips aus diesem Video** die gewünschte Obergrenze von eins bis zehn auswählen. **Automatisch** plant etwa einen Clip pro voller Minute, mindestens einen und höchstens zehn. Ist die Mindestlänge größer als eine Minute, gilt sie als Abstand für diese Schätzung.
+2. **Stapel erstellen** anklicken. Das Studio liest die Untertitel oder transkribiert einmal, bewertet Passagen und wählt eine möglichst große, überschneidungsfreie Gruppe aus. Der Umfang hängt von Sprachanteil, Ausschlüssen, Mindestlänge und Material ab. Für ein kurzes Video können weniger Clips entstehen.
+3. Über die nummerierten Schaltflächen wechseln. Jeder Clip erhält eine eigene Vorschau. Die lokale KI arbeitet nacheinander. Vor dem Hochladen jeden Clip einzeln prüfen und bestätigen. Der Stapel löst keine automatische Veröffentlichung oder Einreichung aus.
+4. **Schnittplatz zurücksetzen** leert die Eingabefelder und die Auswahl. Ungespeicherte Eingaben im aktuellen Formular gehen verloren. Gespeicherte Clips lassen sich über die Auswahlliste wieder öffnen.
+
+## Speicherort und Aufräumen
+
+- Unter **Verbindungen → Videoordner** beispielsweise `D:\ClipSmelt` eintragen und **Ordner speichern** wählen. Das Studio prüft Schreibzugriff und legt für neue Clips eigene Unterordner an. Bei fehlendem Laufwerk den Ordner wieder verfügbar machen oder einen anderen wählen. Ein leeres Feld stellt den Standard wieder her. Frühere Clips behalten ihren Pfad. Kontodaten und Auftragsliste bleiben in `%LOCALAPPDATA%\ClipSmelt\Studio`. Browser, Windows und Whisper können weiterhin temporäre Dateien und Modelle auf dem Systemlaufwerk ablegen.
+- **Speichern unter …** sichert die aktuelle MP4 inklusive aktivem Einstieg. Browser ohne Dateiauswahldialog verwenden ihren Downloadordner. **Stapel speichern …** erstellt im aktuell eingestellten Videoordner einen neuen Unterordner mit nummerierten Kopien der fertigen Clips. Plane dafür zusätzlichen Speicherplatz ein. Die interne `clip.mp4` ist die Fassung ohne den nachträglich erzeugten Einstieg.
+- **Clip lokal löschen** oder **Stapel lokal löschen** entfernt nach Bestätigung die Arbeitsdateien einschließlich der zugehörigen lokalen Vorschauen. Die Originalaufnahme außerhalb des Studios, gesonderte Exporte, YouTube und Content Rewards bleiben erhalten. Frühere Uploads und unklare Uploadversuche bleiben für die Statuskontrolle und den Schutz vor Doppeluploads unter **Titelanalyse → Lokal entfernte Uploads** nachvollziehbar.
+- Wenn die Clipordner bereits im Explorer gelöscht wurden, unter **Vorschau → Clipliste aufräumen → Fehlende Ordner suchen** die Treffer prüfen und **Fehlende Einträge entfernen** bestätigen. Das Studio prüft die Liste erneut und überspringt Ordner mit nicht erreichbarem übergeordnetem Speicherort. Bei diesem Vorgang werden keine Dateien gelöscht.
 
 ## Untertitel für deutschsprachigen Rap
 
@@ -45,20 +59,26 @@ Nach erfolgreicher Einrichtung verwendet auch der Doppelklick die 3.13-Umgebung.
 4. Falls die reine Gesangsspur vorhanden ist, unter **Separate Gesangsspur** auswählen. Sie muss zeitgleich mit dem Video starten, inklusive Intro und Pausen, und darf höchstens 0,5 Sekunden in der Länge abweichen. Prüfe den Startpunkt selbst. Das Studio prüft nur die Dauer. Die Erkennung verwendet dann diese Spur ohne den Mixfilter. Im Export bleibt der Ton des Videos mit der üblichen Lautheitsanpassung. Die Kopie der Gesangsspur wird nach dem Durchlauf entfernt.
 5. Unter **Transkript der Passage** den Text mit dem Ton vergleichen. Besonders bei Adlibs, überlappenden Stimmen und Instrumentalteilen können Wörter fehlen oder erfunden sein. Eine zeitcodierte SRT/VTT-Datei ersetzt die automatische Erkennung und kann nicht gleichzeitig mit einer separaten Gesangsspur verwendet werden.
 
-## Optional die lokale KI zuschalten
+## Magnitude auf dem eigenen PC
 
-Das Studio kann für bis zu acht vorausgewählte Textpassagen einen OpenAI-kompatiblen lokalen Dienst fragen. Er muss ohne API-Schlüssel erreichbar sein. Die Antwort darf nur eine Nummer enthalten. Mit mehreren Modellen die Modell-ID explizit setzen. Ohne Modell-ID wird der erste Eintrag aus `/models` verwendet. Bei ausbleibender oder unbrauchbarer Antwort bleibt die lokale Bewertung aktiv. Das Beispiel verwendet einen Beispielport. Übernimm die Adresse deiner tatsächlich laufenden lokalen API.
+1. Magnitude Desktop starten und ein lokales Chatmodell bereitstellen. Unter **Verbindungen → Modelle laden** lässt sich eine genaue Modell-ID auswählen. Die automatische Auswahl bevorzugt Glimmer und sonst das erste gefundene Textmodell. Standard ist die [lokale Magnitude-API](https://github.com/magnitudedev/magnitude/blob/main/docs/api/overview.mdx) unter `http://127.0.0.1:10100/inference/v1`. Studio verwendet `/models` und `/chat/completions`. Es benötigt auf demselben PC keinen API-Schlüssel.
+2. **Magnitude · Titel & Einstieg erstellen** ist im Schnittplatz voreingestellt. Das Modell sieht Textauszüge, Sprache, Dauer, Pflichtangaben, das verfügbare Briefing und gegebenenfalls aggregierte Titelstatistiken. Es erhält weder die Video- und Audiodateien noch Anmeldedaten. Das Studio akzeptiert ausschließlich lokale HTTP-Adressen, folgt keinen Weiterleitungen und nutzt keinen Cloud-Ersatz. Verwende nur einen Dienst, der selbst lokal arbeitet.
+3. Nach dem Schnitt erscheint eine begründete Empfehlung unter fünf Vorschlägen. Anklicken übernimmt einen Titel. Beschreibung und Hashtags können direkt bearbeitet werden. **Neu vorschlagen** ersetzt den Entwurf nach Bestätigung. Bei fehlendem Modell bleibt der Schnitt nutzbar. Über **Vorschläge erstellen** lässt sich die KI später erneut ansprechen.
+4. Der Einstieg steht zwei Sekunden im Bild. Text ändern und **Einstieg rendern** wählen oder über **Einblender entfernen → Ohne Einstieg übernehmen** zurückkehren. Jede Änderung baut auf dem ursprünglichen Schnitt auf. Die zusätzliche Videofassung braucht Speicherplatz.
+5. Bei Kampagnen nach Änderungen **Entwurf prüfen** wählen. Die KI vergleicht die verfügbaren Texte. Bild, Ton, Originalbriefing, Rechte und Vorabfreigaben selbst kontrollieren. Der Hinweis ersetzt keine Freigabe.
+
+Unter **Titelanalyse** lassen sich die Aufrufe der öffentlichen Studio-Uploads des verbundenen Kanals aktualisieren. Optional die automatische Abfrage für fällige Messungen bei geöffnetem Studio einschalten. Das Studio speichert pro Clip den ersten verfügbaren öffentlichen Messwert zwischen 24 und 48 Stunden nach Upload. Ohne Abfrage im Zeitfenster entsteht kein Vergleichswert. Extern umbenannte Videos werden bei abweichendem Titel ausgelassen. Eigene Titel werden separat dargestellt. Ab drei Messungen pro vorgeschlagenem Titelstil fließen Anzahl und Median als Orientierung in neue Entwürfe ein. Das ist eine Beobachtung, kein Nachweis für die Wirkung eines Titels.
+
+### Abweichende lokale Konfiguration
+
+Die bisherigen Umgebungsvariablen bleiben optional. `STUDIO_AI` schaltet zusätzlich bei Einzelschnitten mit aktiver KI die Auswahl aus bis zu acht Passagen ein. Die Modellauswahl im Studio hat für Entwürfe und Prüfungen Vorrang vor `STUDIO_MODEL`. Bei Standardbetrieb mit Magnitude sind keine Variablen nötig.
 
 ```powershell
-$env:STUDIO_AI = "http://127.0.0.1:1234/v1"
-# Optional die ID aus dem lokalen Modellserver eintragen
+$env:STUDIO_AI = "http://127.0.0.1:10100/inference/v1"
 # $env:STUDIO_MODEL = "modell-id"
-# Optional die Gesichtserkennung beim Zuschnitt einschalten
 # $env:CLIPAGENT_FACE_CROP = "1"
 .\Start-Studio.cmd
 ```
-
-Der Empfänger sieht die Textauszüge. Nur einen lokalen Dienst wählen, der keine Daten weiterleitet. Die Wahl der Passage durch ein Sprachmodell ersetzt keine inhaltliche Freigabe.
 
 ## Konten verbinden
 
@@ -79,7 +99,7 @@ Mit dem gewünschten Google-Konto bei YouTube anmelden und prüfen, ob der Zielk
 
 ## Veröffentlichung und Kontrolle
 
-Das Studio unterstützt bezahlte Clips für ein allgemeines Publikum. Keine für Kinder bestimmten Inhalte veröffentlichen. Das Studio setzt die YouTube-Werbekennzeichnung. Realistische synthetische Änderungen im Formular kennzeichnen. Bei Kampagnen mit Vorabprüfung die Freigabe vor dem Posten direkt beim Anbieter einholen.
+Das Studio unterstützt eigene private Testclips sowie Kampagnen für ein allgemeines Publikum. Keine für Kinder bestimmten Inhalte veröffentlichen. Bei Kampagnen setzt das Studio die YouTube-Werbekennzeichnung. Realistische synthetische Änderungen im Formular kennzeichnen. Bei Kampagnen mit Vorabprüfung die Freigabe vor dem Posten direkt beim Anbieter einholen.
 
 - Nur für aktive Kampagnen mit Schreibzugriff lässt sich **Öffentlich** auswählen. Vor dem Upload prüft das Studio Kanal, Dateiprüfsumme, Pflichttext und die abgerufenen Kampagnendaten. Die Upload-Bestätigung nennt Kanal und Sichtbarkeit. **Direkt nach der Veröffentlichung einreichen** ist optional.
 - Bei aktivierter Einreichung prüft das Studio etwa eine Minute lang, ob YouTube das öffentliche, verarbeitete Video mit Werbekennzeichnung bestätigt. Bei Verzögerung **Status prüfen**, dann **Jetzt einreichen**. Das Studio rechnet vorsichtig mit 30 Minuten ab Uploadbestätigung. Die aktuellen Plattformvorgaben gehen vor.

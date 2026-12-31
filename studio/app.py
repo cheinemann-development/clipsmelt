@@ -3,13 +3,14 @@
 import asyncio
 import hashlib
 import json
-import os
 import re
 import secrets
 import shutil
+import tempfile
 import threading
 import time
 import uuid
+from contextlib import suppress
 from pathlib import Path
 from typing import Literal
 
@@ -19,7 +20,7 @@ from fastapi.responses import FileResponse, JSONResponse
 from pydantic import BaseModel, Field
 
 from . import accounts as remote
-from . import media
+from . import editorial, media
 from .accounts import Problem
 
 ORIGIN = "http://127.0.0.1:8765"
@@ -40,9 +41,31 @@ def digest(path):
 
 class Action(BaseModel):
     action: Literal[
-        "sync", "youtube", "demo", "upload", "submit", "refresh", "discard", "reconnect"
+        "sync",
+        "youtube",
+        "demo",
+        "upload",
+        "submit",
+        "refresh",
+        "discard",
+        "discard_batch",
+        "scan",
+        "cleanup",
+        "reconnect",
+        "models",
+        "model",
+        "draft",
+        "hook",
+        "check",
+        "metrics",
+        "storage",
+        "export_batch",
     ]
     job: str = ""
+    ids: list[str] = Field(default_factory=list)
+    hook: str = Field(default="", max_length=48)
+    directory: str = Field(default="", max_length=1024)
+    model: str = Field(default="", max_length=300)
     visibility: Literal["private", "public"] = "private"
     approved: bool = False
     submit: bool = False
@@ -61,6 +84,9 @@ class Studio:
         self.lock = threading.RLock()
         self.token = secrets.token_urlsafe(32)
         self.busy = self.error = ""
+        self.models = []
+        self.scan_result = None
+        self.stage_prefix = ""
         self.file = root / "state.json"
         self.data = (
             json.loads(self.file.read_text("utf-8"))
@@ -92,7 +118,12 @@ class Studio:
                 token=self.token,
                 busy=self.busy,
                 error=self.error,
-                ai=bool(os.getenv("STUDIO_AI")),
+                ai=bool(editorial.endpoint()),
+                models=self.models,
+                scan=self.scan_result,
+                default_folder=str(self.root),
+                history=self.history(),
+                magnitude=editorial.endpoint() == editorial.MAGNITUDE,
                 local=LOCAL,
                 google=(self.root / "youtube-client.json").exists(),
                 now=time.time(),
@@ -127,24 +158,276 @@ class Studio:
         return f"{self.busy} fehlgeschlagen ({type(exc).__name__}). Einstellungen und Verbindung prüfen."
 
     def progress(self, stage):
-        self.busy = stage
+        self.busy = self.stage_prefix + stage
+
+    def history(self):
+        return editorial.feedback(
+            self.data["jobs"], (self.data.get("channel") or {}).get("id")
+        )
+
+    def set_storage(self, raw):
+        value = raw.strip().strip('"')
+        if not value:
+            return self.save(self.data, video_folder="")
+        path = Path(value)
+        if (
+            not path.is_absolute()
+            or value.startswith(("\\\\", "//"))
+            or ".." in path.parts
+            or "\x00" in value
+        ):
+            raise Problem(
+                "Bitte einen absoluten lokalen Ordner wie D:\\ClipSmelt wählen."
+            )
+        try:
+            path = path.resolve()
+            if any(path.is_relative_to(self.folder(j)) for j in self.data["jobs"]):
+                raise Problem(
+                    "Bitte einen Ordner außerhalb vorhandener Clip-Arbeitsordner wählen."
+                )
+            path.mkdir(parents=True, exist_ok=True)
+            with tempfile.TemporaryFile(dir=path) as test:
+                test.write(b"ClipSmelt")
+        except (OSError, ValueError, RuntimeError):
+            raise Problem(
+                "Videoordner nicht beschreibbar. Laufwerk und Berechtigungen prüfen."
+            ) from None
+        self.save(self.data, video_folder=str(path))
+
+    def folder(self, job):
+        return Path(job.get("directory") or self.root) / job["id"]
+
+    def allocate(self, job):
+        job["directory"] = self.data.get("video_folder") or str(self.root)
+        folder = self.folder(job)
+        try:
+            folder.mkdir()
+        except OSError:
+            raise Problem(
+                "Videoordner nicht erreichbar. Laufwerk unter Verbindungen prüfen."
+            ) from None
+        return folder
+
+    def video_path(self, job):
+        return self.folder(job) / job.get("export", "clip.mp4")
+
+    def absent(self, job):
+        # Only trust a missing job directory when its parent is still accessible.
+        folder = self.folder(job)
+        try:
+            folder.lstat()
+        except FileNotFoundError:
+            folder.parent.stat()
+            return True
+        return False
+
+    def scan(self):
+        missing = []
+        offline = 0
+        for job in self.data["jobs"]:
+            if job.get("removed") or job["phase"] in ("rendering", "uploading"):
+                continue
+            try:
+                if self.absent(job):
+                    missing.append(job["id"])
+            except OSError:
+                offline += 1
+        self.scan_result = {"ids": missing, "offline": offline}
+
+    def discard(self, items, missing_only=False):
+        for item in items:
+            if item.get("removed") or item["phase"] in ("rendering", "uploading"):
+                continue
+            folder = self.folder(item)
+            if not re.fullmatch("[a-f0-9]{32}", item["id"]):
+                raise Problem("Unerwartete Clip-ID. Keine Dateien gelöscht.")
+            try:
+                if not self.absent(item):
+                    if missing_only:
+                        continue
+                    if (
+                        folder.is_symlink()
+                        or getattr(folder, "is_junction", lambda: False)()
+                    ):
+                        raise Problem(
+                            "Verknüpfter Ordner. Bitte den Speicherort prüfen."
+                        )
+                    # Only remove studio-generated files, never an extra user export.
+                    for file in folder.iterdir():
+                        if re.fullmatch(
+                            r"(?:clip\.mp4|captions\.(?:srt|ass)|(?:voice|vocals)\.wav|mix\.mp4|opening\.ass|opening-[a-f0-9]{32}\.mp4|source\.[a-zA-Z0-9.]+)",
+                            file.name,
+                        ):
+                            file.unlink(missing_ok=True)
+                    if not any(folder.iterdir()):
+                        folder.rmdir()
+            except OSError:
+                if missing_only:
+                    continue
+                raise Problem(
+                    "Ordner nicht erreichbar oder Datei gesperrt. Laufwerk prüfen und Player schließen."
+                ) from None
+            with self.lock:
+                if item.get("video") or item["phase"] == "uncertain":
+                    # Preserve upload evidence and duplicate protection for future uploads.
+                    item["removed"] = True
+                    for field in (
+                        "text",
+                        "copy_review",
+                        "hook",
+                        "ai_error",
+                        "hook_error",
+                    ):
+                        item.pop(field, None)
+                else:
+                    self.data["jobs"].remove(item)
+                self.save(self.data)
+        if self.scan_result is not None:
+            self.scan()
+
+    def export_batch(self, job):
+        batch = job.get("batch")
+        clips = [
+            j
+            for j in self.data["jobs"]
+            if batch
+            and j.get("batch") == batch
+            and j.get("fingerprint")
+            and not j.get("removed")
+        ]
+        if not clips:
+            raise Problem("Keine fertigen Clips vorhanden.")
+        parent = self.data.get("video_folder") or self.root
+        target = None
+        try:
+            target = Path(
+                tempfile.mkdtemp(prefix=time.strftime("Clips-%Y%m%d-%H%M-"), dir=parent)
+            )
+            for n, item in enumerate(clips, 1):
+                self.progress(f"Stapel speichern · {n}/{len(clips)}")
+                dest = target / f"Clip-{item['position']:02d}.mp4"
+                shutil.copyfile(self.video_path(item), dest)
+                if digest(dest) != item["fingerprint"]:
+                    raise Problem(
+                        "Die Videodatei wurde verändert. Bitte neu schneiden."
+                    )
+        except (OSError, Problem) as exc:
+            if target:
+                shutil.rmtree(target, ignore_errors=True)
+            if isinstance(exc, Problem):
+                raise
+            raise Problem(
+                "Stapel konnte nicht gespeichert werden. Laufwerk und Speicherplatz prüfen."
+            ) from None
+        with self.lock:
+            for clip in clips:
+                clip["last_export"] = str(target)
+            self.save(self.data)
+
+    def change_hook(self, job, text, **updates):
+        self.progress("Einstieg rendern")
+        folder = self.folder(job)
+        base = folder / "clip.mp4"
+        if digest(base) != job["base_hash"]:
+            raise Problem("Grundvideo geändert. Bitte neu schneiden.")
+        name = media.opening(folder, text)
+        self.save(
+            job, hook=text, export=name, fingerprint=digest(folder / name), **updates
+        )
+        for previous in folder.glob("opening-*.mp4"):
+            if previous.name != name and re.fullmatch(
+                r"opening-[a-f0-9]{32}\.mp4", previous.name
+            ):
+                with suppress(OSError):
+                    previous.unlink()
+
+    def generate(self, job):
+        self.progress("Lokale KI · Titel, Beschreibung und Einstieg")
+        data = editorial.local(
+            editorial.generate, job, self.history(), self.data.get("model", "")
+        )
+        data.update(revision=uuid.uuid4().hex, ai_error="", hook_error="")
+        try:
+            self.change_hook(job, data["draft"]["hook"], **data)
+        except Problem as exc:
+            data["hook_error"] = str(exc)
+            self.save(job, **data)
 
     def render(self, job):
-        path = self.root / job["id"]
+        source_folder = self.folder(job)
+        template = dict(job)
         with self.lock:
             self.data["jobs"].insert(0, job)
             self.save(job, phase="rendering")
         try:
-            meta = media.process(path, job, self.progress)
-            self.save(
-                job, **meta, fingerprint=digest(path / "clip.mp4"), phase="preview"
+            info, transcript, clips, ranker = media.prepare(
+                source_folder, job, self.progress
             )
+            batch = [job]
+            for _ in clips[1:]:
+                batch.append(dict(template, id=uuid.uuid4().hex, key=str(uuid.uuid4())))
+            with self.lock:
+                for index, item in enumerate(batch, 1):
+                    item.update(
+                        batch=job["id"],
+                        position=index,
+                        total=len(batch),
+                        phase="rendering",
+                    )
+                self.data["jobs"][1:1] = batch[1:]
+                self.save(job)
+            failures = 0
+            ai_error = ""
+            for index, (item, clip) in enumerate(zip(batch, clips, strict=True), 1):
+                self.stage_prefix = (
+                    f"Clip {index}/{len(batch)} · " if len(batch) > 1 else ""
+                )
+                self.progress("Hochformat und Untertitel rendern")
+                try:
+                    folder = source_folder if item is job else self.allocate(item)
+                    meta = media.render_clip(
+                        source_folder, folder, item, info, transcript, clip, ranker
+                    )
+                    original = digest(folder / "clip.mp4")
+                    self.save(
+                        item,
+                        **meta,
+                        base_hash=original,
+                        fingerprint=original,
+                        phase="preview",
+                        hook="",
+                    )
+                except Exception as exc:  # noqa: BLE001 - preserve other previews when one render fails
+                    self.save(item, phase="failed", error=self.message(exc))
+                    failures += 1
+                    continue
+                if item.get("use_ai") and not item["demo"]:
+                    if not ai_error:
+                        try:
+                            self.generate(item)
+                        except Problem as exc:
+                            self.save(item, ai_error=str(exc))
+                            if "nicht erreichbar" in str(exc):
+                                ai_error = str(exc)
+                    else:
+                        self.save(item, ai_error=ai_error)
+            if failures:
+                raise Problem(
+                    job["error"]
+                    if len(batch) == 1
+                    else f"{failures} von {len(batch)} Clips fehlgeschlagen. Details in der Vorschau."
+                )
         except Exception as exc:
-            self.save(job, phase="failed", error=self.message(exc))
+            for entry in self.data["jobs"]:
+                if (entry is job or entry.get("batch") == job["id"]) and entry[
+                    "phase"
+                ] == "rendering":
+                    self.save(entry, phase="failed", error=self.message(exc))
             raise
         finally:
-            (path / "vocals.wav").unlink(missing_ok=True)
-            for file in path.glob("source.*"):
+            self.stage_prefix = ""
+            (source_folder / "vocals.wav").unlink(missing_ok=True)
+            for file in source_folder.glob("source.*"):
                 file.unlink(missing_ok=True)
 
     async def sync(self):
@@ -183,7 +466,36 @@ class Studio:
         stats = remote.details(service, job["video"])
         if stats.pop("channel") != job["owner"]:
             raise Problem("Das Video gehört zu einem anderen Kanal.")
-        self.save(job, **stats)
+        self.save(job, **editorial.metrics(job, stats, time.time()))
+
+    def refresh_metrics(self):
+        owner = (self.data.get("channel") or {}).get("id")
+        videos = {
+            j["video"]: j
+            for j in self.data["jobs"]
+            if owner
+            and j.get("owner") == owner
+            and j.get("video")
+            and j.get("requested") == "public"
+        }
+        if not videos:
+            raise Problem(
+                "Für diesen Kanal gibt es noch keine öffentlichen Studio-Uploads."
+            )
+        self.progress("YouTube-Aufrufe aktualisieren")
+        service = remote.youtube(self.vault)
+        if remote.channel(service)["id"] != owner:
+            raise Problem("Kanal hat gewechselt. YouTube erneut verbinden.")
+        seen = 0
+        for vid, stats in remote.video_stats(service, list(videos)):
+            if vid in videos and stats.pop("channel") == owner:
+                job = videos[vid]
+                self.save(job, **editorial.metrics(job, stats, time.time()))
+                seen += 1
+        if seen < len(videos):
+            raise Problem(
+                "YouTube hat nicht für alle Videos Daten geliefert. Verfügbare Werte wurden aktualisiert."
+            )
 
     def submit(self, service, job, wait=False):
         if (
@@ -215,6 +527,10 @@ class Studio:
         )
 
     def publish(self, job, a):
+        sponsored = job["campaign"]["id"] != "local"
+        if not sponsored and "base_hash" not in job:
+            raise Problem("Alte Vorschau mit Werbeeinblendung. Bitte neu schneiden.")
+        prefix = job.get("prefix", job.get("description", "")).strip()
         if (
             job["phase"] != "preview"
             or job["demo"]
@@ -222,12 +538,21 @@ class Studio:
             or not a.approved
             or not a.title.strip()
             or re.search("[<>]", a.title + a.description)
-            or not a.description.startswith(job["description"].strip())
+            or (
+                sponsored
+                and (
+                    not prefix
+                    or not (
+                        a.description == prefix
+                        or a.description.startswith(prefix + "\n")
+                    )
+                )
+            )
             or not a.channel
             or a.channel != (self.data.get("channel") or {}).get("id")
         ):
             raise Problem("Freigabe, Titel, Pflichttext und YouTube-Kanal prüfen.")
-        path = self.root / job["id"] / "clip.mp4"
+        path = self.video_path(job)
         if digest(path) != job["fingerprint"] or a.fingerprint != job["fingerprint"]:
             raise Problem("Videodatei geändert. Bitte neu rendern.")
         if any(
@@ -261,7 +586,13 @@ class Studio:
         self.progress("YouTube-Upload")
         try:
             video = remote.upload(
-                service, path, a.title, a.description, a.visibility, a.synthetic
+                service,
+                path,
+                a.title,
+                a.description,
+                a.visibility,
+                a.synthetic,
+                sponsored=sponsored,
             )
             if not re.fullmatch(r"[A-Za-z0-9_-]{11}", video):
                 raise Problem("YouTube hat keine Video-ID bestätigt.")
@@ -285,6 +616,27 @@ class Studio:
             self.inspect(service, job)
 
     def action(self, a):
+        if a.action == "scan":
+            return self.scan()
+        if a.action in {"cleanup", "discard", "discard_batch"} and not a.approved:
+            raise Problem("Löschen zuerst bestätigen.")
+        if a.action == "cleanup":
+            ids = set(a.ids).intersection((self.scan_result or {}).get("ids", []))
+            return self.discard(
+                [j for j in self.data["jobs"] if j["id"] in ids], missing_only=True
+            )
+        if a.action == "storage":
+            return self.set_storage(a.directory)
+        if a.action == "models":
+            self.progress("Lokale Modelle suchen")
+            self.models = editorial.local(editorial.discover)
+            return
+        if a.action == "model":
+            if a.model and a.model not in self.models:
+                raise Problem("Bitte zuerst die lokalen Modelle laden.")
+            return self.save(self.data, model=a.model)
+        if a.action == "metrics":
+            return self.refresh_metrics()
         if a.action == "reconnect":
             for name in ("registration", "creator"):
                 (self.root / (name + ".dpapi")).unlink(missing_ok=True)
@@ -299,17 +651,37 @@ class Studio:
             return self.save(self.data, channel=selected)
         if a.action == "demo":
             job = new_job(LOCAL, True)
-            (self.root / job["id"]).mkdir()
+            self.allocate(job)
             return self.render(job)
         job = next((x for x in self.data["jobs"] if x["id"] == a.job), None)
         if not job:
             raise Problem("Clip nicht gefunden.")
-        if a.action == "discard" and job["phase"] in ("failed", "preview"):
-            shutil.rmtree(self.root / job["id"], ignore_errors=False)
-            with self.lock:
-                self.data["jobs"].remove(job)
-                self.save(self.data)
-            return
+        if a.action == "export_batch":
+            return self.export_batch(job)
+        if a.action == "discard":
+            return self.discard([job])
+        if a.action == "discard_batch" and job.get("batch"):
+            return self.discard(
+                [j for j in self.data["jobs"] if j.get("batch") == job["batch"]]
+            )
+        if a.action in {"draft", "hook", "check"}:
+            if job["phase"] != "preview" or job["demo"] or "base_hash" not in job:
+                raise Problem("Bitte eine neue Vorschau erstellen.")
+            if a.fingerprint != job["fingerprint"]:
+                raise Problem("Vorschau geändert. Erneut prüfen.")
+            if a.action == "draft":
+                return self.generate(job)
+            if a.action == "hook":
+                return self.change_hook(job, a.hook.strip(), hook_error="")
+            if job["campaign"]["id"] == "local" or not job["campaign"].get("brief"):
+                raise Problem(
+                    "Kein Briefing verfügbar. Vorgaben im Creator-Konto prüfen."
+                )
+            self.progress("Entwurf mit Kampagnenbriefing vergleichen")
+            review = editorial.local(
+                editorial.check, job, a.title, a.description, self.data.get("model", "")
+            )
+            return self.save(job, copy_review=review)
         if a.action == "upload":
             return self.publish(job, a)
         if not job.get("video"):
@@ -386,11 +758,22 @@ def build(root):
 
     @app.get("/video/{uid}")
     def video(uid: str):
-        if not any(
-            j["id"] == uid and j.get("fingerprint") for j in studio.state()["jobs"]
-        ):
+        job = next(
+            (
+                j
+                for j in studio.state()["jobs"]
+                if j["id"] == uid and j.get("fingerprint") and not j.get("removed")
+            ),
+            None,
+        )
+        if not job:
             raise HTTPException(404)
-        return FileResponse(root / uid / "clip.mp4", media_type="video/mp4")
+        path = studio.video_path(job)
+        if not path.is_file():
+            raise HTTPException(
+                404, "Video nicht verfügbar. Laufwerk und Speicherort prüfen."
+            )
+        return FileResponse(path, media_type="video/mp4")
 
     @app.post("/action", status_code=202)
     def action(a: Action):
@@ -400,6 +783,8 @@ def build(root):
     @app.post("/render", status_code=202)
     def render(
         campaign: str = Form(),
+        use_ai: bool = Form(False),
+        count: int = Form(1, ge=0, le=10),
         rights: bool = Form(),
         low: int = Form(ge=3, le=180),
         high: int = Form(ge=3, le=180),
@@ -426,6 +811,10 @@ def build(root):
             or re.search("[<>]", tags)
         ):
             raise HTTPException(400, "Quelle, Rechte, Kampagne und Zeitgrenzen prüfen.")
+        if voice and target["id"] == "local":
+            raise HTTPException(
+                400, "Gesprochene Werbung ist nur für Kampagnen vorgesehen."
+            )
         if vocals and (profile != "rap" or sub):
             raise HTTPException(
                 400,
@@ -439,12 +828,16 @@ def build(root):
             profile=profile,
             whisper=None if whisper == "auto" else whisper,
             rights=True,
+            use_ai=use_ai,
+            count=count,
             source_id=source_id,
             tags=tags.strip(),
             exclude=exclude,
         )
-        folder = root / job["id"]
-        folder.mkdir()
+        try:
+            folder = studio.allocate(job)
+        except Problem as exc:
+            raise HTTPException(400, str(exc)) from None
         try:
             for f, name, mb in [
                 (source, "source.mp4", 4096),
@@ -458,6 +851,11 @@ def build(root):
                     with (folder / name).open("wb") as stream:
                         shutil.copyfileobj(f.file, stream)
             studio.start(studio.render, job)
+        except OSError:
+            shutil.rmtree(folder, ignore_errors=True)
+            raise HTTPException(
+                400, "Datei konnte nicht gespeichert werden. Freien Speicher prüfen."
+            ) from None
         except Exception:
             shutil.rmtree(folder, ignore_errors=True)
             raise

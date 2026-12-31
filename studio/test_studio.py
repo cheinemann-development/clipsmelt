@@ -155,6 +155,7 @@ def test_upload_once(prepared):
     with pytest.raises(Problem):
         s.action(a)
     accounts.upload.assert_called_once()
+    assert accounts.upload.call_args.kwargs["sponsored"] is True
 
 
 def test_no_submit_when_youtube_overrides(prepared):
@@ -180,6 +181,7 @@ def test_ambiguous_network_failure(prepared):
     with pytest.raises(Problem):
         s.action(a)
     accounts.upload.assert_called_once()
+    assert accounts.upload.call_args.kwargs["sponsored"] is True
 
 
 def test_local_ranker():
@@ -191,7 +193,8 @@ def test_local_ranker():
         media.select([], "http://example.org/v1")
 
 
-def test_local_http_and_real_render(tmp_path, monkeypatch):
+@pytest.mark.parametrize("paid", [True, False])
+def test_local_http_and_real_render(tmp_path, monkeypatch, paid):
     monkeypatch.setenv("RENDER_PRESET", "ultrafast")
     monkeypatch.delenv("STUDIO_AI", raising=False)
     media.fixture(tmp_path)
@@ -204,7 +207,6 @@ def test_local_http_and_real_render(tmp_path, monkeypatch):
         files = {
             "source": ("user.mp4", (tmp_path / "source.mp4").read_bytes()),
             "sub": ("sub.srt", (tmp_path / "captions.srt").read_bytes()),
-            "voice": ("disclosure.wav", (tmp_path / "voice.wav").read_bytes()),
         }
         fields = {
             "campaign": "local",
@@ -213,6 +215,19 @@ def test_local_http_and_real_render(tmp_path, monkeypatch):
             "high": "6",
             "language": "de",
         }
+        files["voice"] = ("disclosure.wav", (tmp_path / "voice.wav").read_bytes())
+        if paid:
+            c.app.state.studio.save(
+                c.app.state.studio.data,
+                campaigns=[{"id": "cmp_voice", "name": "Voice"}],
+            )
+            fields["campaign"] = "cmp_voice"
+        else:
+            assert (
+                c.post("/render", headers=headers, data=fields, files=files).status_code
+                == 400
+            )
+            del files["voice"]
         r = c.post("/render", headers=headers, data=fields, files=files)
         assert r.status_code == 202, r.text
         for _ in range(600):
@@ -223,12 +238,16 @@ def test_local_http_and_real_render(tmp_path, monkeypatch):
         j = state["jobs"][0]
         assert j["phase"] == "preview", state
         assert "Grüße" in j["text"]
+        assert j["description"] == ("Werbung · #Ad" if paid else "")
+        subs = (tmp_path / j["id"] / "captions.ass").read_text(encoding="utf-8")
+        assert ("Werbung" in subs) is paid
         r = c.get("/video/" + j["id"], headers={"Range": "bytes=0-31"})
         assert r.status_code == 206 and len(r.content) == 32
         assert not (tmp_path / j["id"] / "source.mp4").exists()
 
 
-def test_upload_contract(tmp_path):
+@pytest.mark.parametrize("sponsored", [True, False])
+def test_upload_contract(tmp_path, sponsored):
     source = tmp_path / "clip.mp4"
     source.write_bytes(b"fixture")
     service = Mock()
@@ -238,12 +257,17 @@ def test_upload_contract(tmp_path):
         (None, {"id": "abcdefghijk"}),
     ]
     assert (
-        accounts.upload(service, source, "Titel", "Werbung", "private", True)
+        accounts.upload(
+            service, source, "Titel", "Werbung", "private", True, sponsored=sponsored
+        )
         == "abcdefghijk"
     )
     args = insert.call_args.kwargs
     assert "paidProductPlacementDetails" in args["part"]
-    assert args["body"]["paidProductPlacementDetails"]["hasPaidProductPlacement"]
+    assert (
+        args["body"]["paidProductPlacementDetails"]["hasPaidProductPlacement"]
+        is sponsored
+    )
     assert args["body"]["status"]["privacyStatus"] == "private"
     assert args["body"]["status"]["containsSyntheticMedia"]
     assert not args["notifySubscribers"]
@@ -287,3 +311,17 @@ def test_ai_local_only(monkeypatch):
         "local-test",
     )
     assert client.post.call_args.args[0] == "http://127.0.0.1:1234/v1/chat/completions"
+
+
+def test_own_clip_ad_flag_and_legacy_guard(prepared):
+    s, j, a = prepared
+    j.update(campaign={"id": "local"}, description="", prefix="")
+    a = a.model_copy(
+        update={"description": "", "submit": False, "visibility": "private"}
+    )
+    with pytest.raises(Problem, match="Alte Vorschau"):
+        s.action(a)
+    j.update(base_hash=j["fingerprint"])
+    s.action(a)
+    assert accounts.upload.call_args.kwargs["sponsored"] is False
+    s.receipt.assert_not_called()

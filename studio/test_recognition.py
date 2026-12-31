@@ -105,13 +105,14 @@ def test_studio_routes_and_stem_cleanup(tmp_path, monkeypatch):
     studio = app.state.studio
     monkeypatch.setattr(studio, "start", lambda fn, *args: fn(*args))
 
-    def fake(folder, job, progress):
+    def fake(source_folder, folder, job, info, transcript, clip, ranker):
         assert (folder / "vocals.wav").read_bytes() == b"vocals"
         assert job["profile"] == "rap" and job["whisper"] == "medium"
         (folder / "clip.mp4").write_bytes(b"preview")
         return {"text": "Test"}
 
-    monkeypatch.setattr(media, "process", fake)
+    monkeypatch.setattr(media, "prepare", Mock(return_value=(None, None, [{}], "Test")))
+    monkeypatch.setattr(media, "render_clip", fake)
     with TestClient(app, base_url=ORIGIN) as c:
         headers = {"Origin": ORIGIN, "X-Studio": studio.token}
         files = {"source": ("video.mp4", b"data"), "vocals": ("voice.wav", b"vocals")}
