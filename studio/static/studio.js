@@ -2,6 +2,7 @@ const { createApp } = Vue
 createApp({
   data: () => ({
     tabs:['Schnittplatz','Kampagnen','Verbindungen'],tab:'Schnittplatz',
+    profile:'speech',whisper:'auto',
     s:{jobs:[],campaigns:[],local:{id:'local',name:'Lokaler Schnitt'}},
     cid:'local', online:false, selected:'', file:'', vis:'private', pending:false, draftTitle:'', draftDescription:'',
     error:'', phases:{preview:'Vorschau',failed:'Fehler',rendering:'In Arbeit',uploading:'Upload',
@@ -66,7 +67,7 @@ createApp({
     sync(){this.act('sync')},
     render(event){
       const form=new FormData(event.target)
-      for(const field of ['source','voice','sub'])if(!form.get(field)?.size)form.delete(field)
+      for(const field of ['source','voice','sub','vocals'])if(!form.get(field)?.size)form.delete(field)
       this.send('render',form)
     },
     discard(){if(confirm('Diese lokale Vorschau und ihre Arbeitsdateien löschen?'))this.act('discard')},

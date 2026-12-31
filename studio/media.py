@@ -64,6 +64,47 @@ def select(windows, endpoint):
         return windows[choice - 1], str(model)[:90]
 
 
+def repair_timing(words, duration):
+    """Whisper can align several consecutive tokens to the same instant.
+
+    Fit those tokens into a short gap or share a neighbouring word's time.
+    Never move the following verse or stretch a word across a long pause.
+    """
+    ordered = sorted(
+        (dict(w) for w in words if 0 <= w["s"] <= w["e"] <= duration + 0.2),
+        key=lambda w: w["s"],
+    )
+    result = []
+    i = 0
+    while i < len(ordered):
+        w = ordered[i]
+        if w["e"] > w["s"]:
+            result.append(w)
+            i += 1
+            continue
+        start = w["s"]
+        first = i
+        while i < len(ordered) and ordered[i]["s"] == ordered[i]["e"] == start:
+            i += 1
+        group = ordered[first:i]
+        limit = ordered[i]["s"] if i < len(ordered) else duration
+        end = min(start + 0.12 * len(group), limit, duration)
+        if end - start < 0.06 * len(group):
+            if i < len(ordered) and ordered[i]["s"] < duration:
+                group.append(ordered[i])
+                end = min(ordered[i]["e"], duration)
+                i += 1
+            elif result and start - result[-1]["e"] < 0.2:
+                group.insert(0, result.pop())
+                start = group[0]["s"]
+        if end <= start:
+            continue
+        step = (end - start) / len(group)
+        for n, token in enumerate(group):
+            result.append(dict(token, s=start + n * step, e=start + (n + 1) * step))
+    return result
+
+
 def moments(words, energy, duration, low, high, exclude):
     words = sorted(
         [w for w in words if 0 <= w["s"] < w["e"] <= duration + 0.2],
@@ -112,7 +153,10 @@ def moments(words, energy, duration, low, high, exclude):
             + sum(levels) / len(levels) / 20
             - max(0, end - span[-1]["e"] - 1)
         )
-        candidates.append({"start": start, "end": end, "text": txt, "score": score})
+        # A little leading/trailing audio should not put adjacent words on screen.
+        candidates.append(
+            {"start": start, "end": end, "text": txt, "score": score, "words": span}
+        )
     ranked = []
     for item in sorted(candidates, key=lambda x: -x["score"]):
         if all(abs(prev["start"] - item["start"]) >= low * 0.6 for prev in ranked):
@@ -178,6 +222,39 @@ def fixture(folder):
     )
 
 
+def recognize(folder, job, duration, progress):
+    sub = folder / "captions.srt"
+    if sub.exists():
+        progress("Untertitel lesen")
+        return transcribe.load_subtitles(sub)
+    rap = job.get("profile") == "rap"
+    vocal = folder / "vocals.wav"
+    use_vocal = rap and vocal.exists()
+    if use_vocal:
+        info = ff.probe(vocal)
+        if not info.has_audio or abs(info.duration - duration) > 0.5:
+            raise Problem(
+                "Die Gesangsspur muss bei Sekunde 0 beginnen und so lang wie das Video sein (±0,5 s)."
+            )
+    model = job.get("whisper") or ("medium" if rap else None)
+    mode = "Rap · Gesangsspur" if use_vocal else ("Rap · Mix" if rap else "Sprache")
+    progress(
+        f"{mode} · Whisper {model or 'Standard'} auf der CPU · erster Modellabruf kann dauern"
+    )
+    transcript = transcribe.transcribe(
+        vocal if use_vocal else folder / "source.mp4",
+        model_size=model,
+        language=job["language"] or None,
+        vad=not rap,
+        focus_mix=rap and not use_vocal,
+        allow_fallback=model is None,
+        log=lambda _: None,
+    )
+    transcript["words"] = repair_timing(transcript["words"], duration)
+    transcript["mode"] = mode
+    return transcript
+
+
 def process(folder, job, progress):
     if job["demo"]:
         fixture(folder)
@@ -193,19 +270,7 @@ def process(folder, job, progress):
         or not 1 <= info.duration <= 14400
     ):
         raise Problem("Video mit Ton und höchstens vier Stunden Länge erforderlich.")
-    sub = folder / "captions.srt"
-    progress(
-        "Untertitel lesen"
-        if sub.exists()
-        else "Whisper auf der CPU · erster Modellabruf kann dauern"
-    )
-    transcript = (
-        transcribe.load_subtitles(sub)
-        if sub.exists()
-        else transcribe.transcribe(
-            source, language=job["language"] or None, log=lambda _: None
-        )
-    )
+    transcript = recognize(folder, job, info.duration, progress)
     progress("Sprachpausen und Lautstärke auswerten")
     candidates = moments(
         transcript["words"],
@@ -231,7 +296,7 @@ def process(folder, job, progress):
         source,
         start,
         end,
-        transcript["words"],
+        winner["words"],
         folder,
         rf,
         info.width,
@@ -289,4 +354,6 @@ def process(folder, job, progress):
         "title": re.sub("[<>]", "", winner["text"])[:86],
         "description": label + "\n" + job["tags"],
         "speech": transcript["model"],
+        "recognition": transcript.get("mode", "Untertiteldatei"),
+        "fallback": transcript.get("fallback", False),
     }

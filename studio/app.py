@@ -143,6 +143,7 @@ class Studio:
             self.save(job, phase="failed", error=self.message(exc))
             raise
         finally:
+            (path / "vocals.wav").unlink(missing_ok=True)
             for file in path.glob("source.*"):
                 file.unlink(missing_ok=True)
 
@@ -406,12 +407,15 @@ def build(root):
         low: int = Form(ge=3, le=180),
         high: int = Form(ge=3, le=180),
         language: Literal["de", "en", "auto"] = Form(),
+        profile: Literal["speech", "rap"] = Form("speech"),
+        whisper: Literal["auto", "small", "medium", "large-v3-turbo"] = Form("auto"),
         tags: str = Form("", max_length=400),
         exclude: str = Form("", max_length=500),
         source_id: str = Form("", max_length=11),
         source: UploadFile | None = None,
         sub: UploadFile | None = None,
         voice: UploadFile | None = None,
+        vocals: UploadFile | None = None,
     ):
         target = next(
             (c for c in [LOCAL] + studio.state()["campaigns"] if c["id"] == campaign),
@@ -425,11 +429,18 @@ def build(root):
             or re.search("[<>]", tags)
         ):
             raise HTTPException(400, "Quelle, Rechte, Kampagne und Zeitgrenzen prüfen.")
+        if vocals and (profile != "rap" or sub):
+            raise HTTPException(
+                400,
+                "Für eine Gesangsspur bitte Rap auswählen und die Untertiteldatei entfernen.",
+            )
         job = new_job(target)
         job.update(
             low=low,
             high=high,
             language="" if language == "auto" else language,
+            profile=profile,
+            whisper=None if whisper == "auto" else whisper,
             rights=True,
             source_id=source_id,
             tags=tags.strip(),
@@ -442,6 +453,7 @@ def build(root):
                 (source, "source.mp4", 4096),
                 (sub, "captions.srt", 8),
                 (voice, "voice.wav", 12),
+                (vocals, "vocals.wav", 1024),
             ]:
                 if f:
                     if not f.size or f.size > mb * 1024**2:

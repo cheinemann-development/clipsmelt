@@ -20,7 +20,8 @@ class TranscriptionUnavailable(RuntimeError):
 
 
 def transcribe(media: Path, model_size: str | None = None, log=print,
-               language: str | None = None, vad: bool = True) -> dict:
+               language: str | None = None, vad: bool = True, *,
+               focus_mix: bool = False, allow_fallback: bool = True) -> dict:
     """vad=False for speech under loud music: the voice filter drops it as non-speech."""
     st = get_settings()
     try:
@@ -29,11 +30,12 @@ def transcribe(media: Path, model_size: str | None = None, log=print,
         raise TranscriptionUnavailable(
             "faster-whisper is not installed: pip install -e .[whisper], or supply a transcript file") from e
 
-    audio = _decode_16k_mono(media)
+    audio = _decode_16k_mono(media, focus_mix=True) if focus_mix else _decode_16k_mono(media)
     sizes = [model_size or st.whisper_model]
-    for fallback in ("base", "tiny"):          # plan: fall back to a smaller model on failure
-        if fallback not in sizes:
-            sizes.append(fallback)
+    if allow_fallback:
+        for fallback in ("base", "tiny"):
+            if fallback not in sizes:
+                sizes.append(fallback)
     last_err: Exception | None = None
     for size in sizes:
         try:
@@ -51,22 +53,26 @@ def transcribe(media: Path, model_size: str | None = None, log=print,
                     if token:
                         words.append({"w": token, "s": round(w.start, 3), "e": round(w.end, 3),
                                       "p": round(getattr(w, "probability", 1.0) or 1.0, 3)})
-            return {"language": info.language, "model": size, "words": words, "segments": segs}
+            return {"language": info.language, "model": size, "words": words, "segments": segs,
+                    "fallback": size != sizes[0]}
         except Exception as e:  # noqa: BLE001 - try the next smaller model
             last_err = e
             log(f"  '{size}' failed: {e}")
     raise TranscriptionUnavailable(f"all whisper models failed: {last_err}")
 
 
-def _decode_16k_mono(media: Path):
+def _decode_16k_mono(media: Path, *, focus_mix: bool = False):
     """Decode with ffmpeg (not PyAV) into the float32 16 kHz mono array Whisper expects."""
     import subprocess
 
     import numpy as np
 
     from .ffmpeg import _bin
+    # This filter only touches the mono recognition buffer, never the published audio.
+    filters = ["-af", "highpass=f=110:p=2,equalizer=f=2500:t=q:w=1:g=3,"
+               "lowpass=f=7400,dynaudnorm=f=120:g=9:m=8:p=0.9"] if focus_mix else []
     proc = subprocess.run([_bin("ffmpeg"), "-hide_banner", "-nostdin", "-loglevel", "error",
-                           "-i", str(media), "-vn", "-ac", "1", "-ar", "16000", "-f", "f32le", "-"],
+                           "-i", str(media), "-vn", *filters, "-ac", "1", "-ar", "16000", "-f", "f32le", "-"],
                           capture_output=True)
     if proc.returncode != 0:
         raise TranscriptionUnavailable(f"ffmpeg could not decode audio: {proc.stderr[-300:]!r}")

@@ -41,6 +41,20 @@
 <label>Sprache<select name="language"><option value="de">Deutsch</option><option value="en">English</option><option value="auto">Automatisch</option></select></label>
 <label>Min. Sek.<input name="low" type="number" value="15" min="3" max="180" required></label>
 <label>Max. Sek.<input name="high" type="number" value="45" min="3" max="180" required></label></div>
+<div class="speech-settings">
+<label>Tonspur<select name="profile" v-model="profile"><option value="speech">Gespräch</option><option value="rap">Rap / Musik</option></select></label>
+<label>Whisper-Modell<select name="whisper" v-model="whisper">
+<option value="auto">{{profile==='rap'?'Automatisch · medium':'Automatisch · Standard'}}</option>
+<option value="small">small</option><option value="medium">medium</option><option value="large-v3-turbo">large-v3-turbo</option>
+</select></label>
+</div>
+<div class="rap" v-if="profile==='rap'">
+<strong>Rap / Musik</strong>
+<p>Der Sprachfilter für Pausen bleibt aus. Für die Erkennung wird der Bass im Mix abgesenkt. Das Video behält seinen Mix.</p>
+<p v-if="whisper!=='small'">Größeres Modell · erster Download etwa 1,5 GB. Auf der CPU kann der Schnitt länger dauern.</p>
+<label>Separate Gesangsspur (optional)<input name="vocals" type="file" accept=".wav,.flac,.mp3,.m4a,.ogg"></label>
+<small>Nur für die Erkennung. Gleicher Beginn und gleiche Länge wie das Video, inklusive Intro. Max. 1 GiB.</small>
+</div>
 <label>Pflichttext &amp; Hashtags<input name="tags" placeholder="@Marke #Kampagne" maxlength="400"></label>
 <details><summary>Untertitel, Werbehinweis & Ausschlüsse</summary>
 <label>Untertitel statt Whisper<input name="sub" type="file" accept=".srt,.vtt"></label>
@@ -59,7 +73,8 @@
 <video v-if="job.fingerprint" :src="'/video/'+job.id" controls preload="metadata" playsinline></video>
 <div><span class="badge">{{phases[job.phase]}}</span>
 <h3>{{job.title || job.campaign.name}}</h3>
-<p v-if="job.duration">{{job.duration}} s · ab {{job.start}} s<br>{{job.speech}} · {{job.ranker}}</p>
+<p v-if="job.duration">{{job.duration}} s · ab {{job.start}} s<br>{{job.recognition}} {{job.speech}}<br>{{job.ranker}}</p>
+<p v-if="job.fallback" class="warn">Standardmodell fehlgeschlagen. Ersatzmodell {{job.speech}} verwendet.</p>
 <p v-if="job.error" class="warn">{{job.error}}</p>
 <p v-if="job.campaign.id!=='local'">{{job.campaign.name}}</p><p v-if="job.demo">Lokales Testbild mit Testton. Upload gesperrt.</p>
 <template v-if="job.video"><a :href="job.url" target="_blank" rel="noopener">Auf YouTube öffnen ↗</a>

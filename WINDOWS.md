@@ -32,10 +32,18 @@ Nach erfolgreicher Einrichtung verwendet auch der Doppelklick die 3.13-Umgebung.
 ## Eigene Aufnahme ausprobieren
 
 - Unter **Schnittplatz** die lokale Auswahl stehen lassen, Video mit Ton wählen und die zulässige Cliplänge einstellen. Die Quelle muss mindestens der Mindestlänge entsprechen. Grenze pro lokaler Datei 4 GiB und vier Stunden. Bei YouTube-Quellen nur freigegebene Downloads mit der elfstelligen Video-ID anstoßen. Falls der Abruf mit yt-dlp scheitert, die vom Urheber bereitgestellte Originaldatei wählen.
-- Für Deutsch und Englisch die Sprache auswählen. Ein SRT oder VTT mit Zeitmarken im Format `HH:MM:SS.mmm` ersetzt die Spracherkennung. Ohne Untertiteldatei lädt faster-whisper anfangs das mehrsprachige Modell small. Bei Problemen probiert es base und tiny. Die Verarbeitung läuft auf der CPU mit INT8.
+- Für Deutsch und Englisch die Sprache auswählen. Ein SRT oder VTT mit Zeitmarken im Format `HH:MM:SS.mmm` ersetzt die Spracherkennung. Im Profil **Gespräch** verwendet die automatische Auswahl normalerweise small. Bei Problemen probiert sie base und tiny und meldet das Ersatzmodell in der Vorschau. Die Verarbeitung läuft auf der CPU mit INT8.
 - Die Auswahl bewertet Sprechdichte, Satzgrenzen, Fragen und Lautstärke. Die Liste der ausgeschlossenen Begriffe ist ein einfacher Textfilter. Inhalt, Rechte und die vollständigen Kampagnenregeln manuell prüfen. Kampagnenvorgaben wie Länge, Tags und Sperrbegriffe aus dem aktuellen Briefing eintragen.
 - Das Studio exportiert pro Auftrag einen Clip mit eingebrannten Untertiteln, sichtbarer Werbung und normalisiertem Ton. Unter **Untertitel, Werbehinweis & Ausschlüsse** kannst du eine eigene kurze, gesprochene Werbekennzeichnung im WAV-Format einmischen. Ohne WAV muss der gesprochene Hinweis bereits im gewählten Ausschnitt enthalten sein. Vor Freigabe anhören. Maßgeblich sind [die Vorgaben von Content Rewards](https://contentrewards.com/ftc-compliance) und das Briefing.
 - Den Clip über das Kontextmenü des Videoplayers speichern oder im lokalen Studio-Ordner die jeweilige Datei `clip.mp4` verwenden. **Lokal verwerfen** löscht die Vorschau und ihre Arbeitsdateien nach Rückfrage.
+
+## Untertitel für deutschsprachigen Rap
+
+1. Originalvideo laden, **Sprache → Deutsch** und **Tonspur → Rap / Musik** wählen. Bestehende Vorschauen haben eingebrannte Untertitel. Erstelle eine neue Vorschau aus dem Original.
+2. **Whisper-Modell → Automatisch · medium** belassen. Beim ersten Mal werden rund 1,5 GB geladen. Für einen schnelleren Vergleich kannst du small wählen. Bei Rap und bei expliziter Modellwahl meldet das Studio einen Fehler, falls das Modell nicht geladen werden kann. Es wechselt dann nicht selbst zu einem kleineren Modell.
+3. Ohne separate Gesangsspur bearbeitet FFmpeg nur eine Arbeitskopie des Tons. Es senkt tiefe Frequenzen ab, hebt die Mitten leicht an und gleicht Pegelunterschiede aus. Die vorgeschaltete Sprachpausenerkennung ist ausgeschaltet. Das ist keine vollständige Trennung von Beat und Stimme.
+4. Falls die reine Gesangsspur vorhanden ist, unter **Separate Gesangsspur** auswählen. Sie muss zeitgleich mit dem Video starten, inklusive Intro und Pausen, und darf höchstens 0,5 Sekunden in der Länge abweichen. Prüfe den Startpunkt selbst. Das Studio prüft nur die Dauer. Die Erkennung verwendet dann diese Spur ohne den Mixfilter. Im Export bleibt der Ton des Videos mit der üblichen Lautheitsanpassung. Die Kopie der Gesangsspur wird nach dem Durchlauf entfernt.
+5. Unter **Transkript der Passage** den Text mit dem Ton vergleichen. Besonders bei Adlibs, überlappenden Stimmen und Instrumentalteilen können Wörter fehlen oder erfunden sein. Eine zeitcodierte SRT/VTT-Datei ersetzt die automatische Erkennung und kann nicht gleichzeitig mit einer separaten Gesangsspur verwendet werden.
 
 ## Optional die lokale KI zuschalten
 
