@@ -256,49 +256,100 @@ async def submission(session, job):
     }
 
 
-def youtube(vault, connect=False):
-    from google.auth.transport.requests import Request
-    from google.oauth2.credentials import Credentials
+def connect_youtube(vault, progress):
     from google_auth_oauthlib.flow import InstalledAppFlow
     from googleapiclient.discovery import build
 
-    if connect:
-        path = vault.root / "youtube-client.json"
-        if not path.is_file():
-            raise Problem(
-                "youtube-client.json fehlt im Studio-Ordner. Siehe Anleitung."
-            )
+    progress("Google-Anmeldung")
+    path = vault.root / "youtube-client.json"
+    if not path.is_file():
+        raise Problem("youtube-client.json fehlt im Studio-Ordner. Siehe Anleitung.")
+    try:
         cfg = json.loads(path.read_text(encoding="utf-8-sig"))
-        if "installed" not in cfg:
-            raise Problem("Bitte einen Google-OAuth-Client vom Typ Desktop verwenden.")
-        flow = InstalledAppFlow.from_client_config(
-            cfg, [YT + "upload", YT + "readonly"], autogenerate_code_verifier=True
-        )
-        cred = flow.run_local_server(
-            host="127.0.0.1",
-            port=0,
-            timeout_seconds=180,
-            prompt="consent",
-            authorization_prompt_message=None,
-        )
-        if not cred.refresh_token:
-            raise Problem("Google hat keine dauerhafte Anmeldung erlaubt.")
-    else:
-        data = vault.read("youtube")
-        if not data:
-            raise Problem("Zuerst YouTube verbinden.")
-        cred = Credentials.from_authorized_user_info(data)
-        if not cred.valid:
-            cred.refresh(Request())
+    except ValueError:
+        raise Problem(
+            "youtube-client.json ist ungültig. Bitte erneut herunterladen."
+        ) from None
+    client = cfg.get("installed") if isinstance(cfg, dict) else None
+    if not isinstance(client, dict) or "web" in cfg:
+        raise Problem("Bitte einen Google-OAuth-Client vom Typ Desktop verwenden.")
+    for field in ("client_id", "client_secret", "auth_uri", "token_uri"):
+        if not isinstance(client.get(field), str) or not client[field].strip():
+            raise Problem(
+                f"In youtube-client.json fehlt {field}. Desktop-Client erneut herunterladen."
+            )
+    flow = InstalledAppFlow.from_client_config(
+        cfg, [YT + "upload", YT + "readonly"], autogenerate_code_verifier=True
+    )
+    cred = flow.run_local_server(
+        host="127.0.0.1",
+        port=0,
+        timeout_seconds=180,
+        prompt="consent",
+        authorization_prompt_message=None,
+        success_message="Bitte in ClipSmelt prüfen, ob der YouTube-Kanal verbunden wurde.",
+    )
+    if not cred.refresh_token:
+        raise Problem("Google hat keine dauerhafte Anmeldung erlaubt.")
+    progress("YouTube-Kanal abrufen")
+    selected = channel(build("youtube", "v3", credentials=cred, cache_discovery=False))
     vault.write("youtube", json.loads(cred.to_json()))
+    return selected
+
+
+def youtube(vault):
+    from google.auth.transport.requests import Request
+    from google.oauth2.credentials import Credentials
+    from googleapiclient.discovery import build
+
+    data = vault.read("youtube")
+    if not data:
+        raise Problem("Zuerst YouTube verbinden.")
+    cred = Credentials.from_authorized_user_info(data)
+    if not cred.valid:
+        cred.refresh(Request())
+        vault.write("youtube", json.loads(cred.to_json()))
     return build("youtube", "v3", credentials=cred, cache_discovery=False)
 
 
+NO_CHANNEL = (
+    "Kein YouTube-Kanal für dieses Konto gefunden. Auf YouTube einen Kanal erstellen "
+    "oder das richtige Konto auswählen. Danach unter Verbindungen erneut „Kanal verbinden“ wählen."
+)
+
+
 def channel(service):
-    items = service.channels().list(part="snippet", mine=True).execute()["items"]
+    from googleapiclient.errors import HttpError
+
+    try:
+        result = service.channels().list(part="snippet", mine=True).execute()
+    except HttpError as exc:
+        if isinstance(exc.error_details, list) and any(
+            isinstance(entry, dict) and entry.get("reason") == "youtubeSignupRequired"
+            for entry in exc.error_details
+        ):
+            raise Problem(NO_CHANNEL) from None
+        raise
+    invalid = "Unvollständige Kanalinformationen von YouTube. Bitte erneut versuchen."
+    if not isinstance(result, dict):
+        raise Problem(invalid)
+    items = result.get("items")
+    page = result.get("pageInfo")
+    if items == [] or (
+        items is None and isinstance(page, dict) and page.get("totalResults") == 0
+    ):
+        raise Problem(NO_CHANNEL)
+    if not isinstance(items, list):
+        raise Problem(invalid)
     if len(items) != 1:
         raise Problem("Bitte genau einen YouTube-Kanal auswählen.")
-    return {"id": items[0]["id"], "name": items[0]["snippet"]["title"]}
+    item = items[0]
+    if not isinstance(item, dict) or not isinstance(item.get("snippet"), dict):
+        raise Problem(invalid)
+    cid, title = item.get("id"), item["snippet"].get("title")
+    if not all(isinstance(value, str) and value.strip() for value in (cid, title)):
+        raise Problem(invalid)
+    return {"id": cid, "name": title}
 
 
 def upload(service, path, title, description, visibility, synthetic):

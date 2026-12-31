@@ -70,6 +70,8 @@ Der Empfänger sieht die Textauszüge. Nur einen lokalen Dienst wählen, der kei
 
 ### YouTube
 
+Mit dem gewünschten Google-Konto bei YouTube anmelden und prüfen, ob der Zielkanal vorhanden ist. Bei einem neuen Konto zuerst [einen YouTube-Kanal erstellen](https://support.google.com/youtube/answer/1646861?hl=de). Der Eintrag als OAuth-Testnutzer allein legt keinen Kanal an.
+
 1. In der [Google Cloud Console](https://console.cloud.google.com/apis/library/youtube.googleapis.com) die YouTube Data API v3 aktivieren. OAuth-Zustimmungsbildschirm einrichten, bei Testbetrieb das eigene Google-Konto als Testnutzer hinzufügen. Einen [OAuth-Client](https://console.cloud.google.com/apis/credentials) vom Typ **Desktop-App** erstellen.
 2. Die heruntergeladene JSON-Datei nach dem ersten Studio-Start unter `%LOCALAPPDATA%\ClipSmelt\Studio\youtube-client.json` speichern. Dateiendungen in Windows einblenden. Die Datei enthält vertrauliche Angaben und gehört weder in Git noch in einen Chat.
 3. Unter **Verbindungen** den Kanal verbinden. Das Studio braucht Upload- und Lesezugriff für den Zielkanal und den Videostatus. Den angezeigten Namen prüfen. Derselbe Kanal muss im Creator-Konto verknüpft sein.

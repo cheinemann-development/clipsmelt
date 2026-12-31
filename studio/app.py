@@ -295,11 +295,8 @@ class Studio:
         if a.action == "sync":
             return asyncio.run(self.sync())
         if a.action == "youtube":
-            self.progress("Google-Anmeldung")
-            self.save(self.data, channel=None)
-            return self.save(
-                self.data, channel=remote.channel(remote.youtube(self.vault, True))
-            )
+            selected = remote.connect_youtube(self.vault, self.progress)
+            return self.save(self.data, channel=selected)
         if a.action == "demo":
             job = new_job(LOCAL, True)
             (self.root / job["id"]).mkdir()
