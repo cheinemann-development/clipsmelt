@@ -1,3 +1,16 @@
+# ClipSmelt Studio für Windows
+
+**[Windows-Anleitung](WINDOWS.md)** · [ZIP herunterladen](https://github.com/cheinemann-development/clipsmelt/archive/refs/heads/main.zip)
+
+Python 3.12 und FFmpeg installieren, den Ordner entpacken und **Start-Studio.cmd** öffnen.
+Unter **Schnittplatz → Testclip erzeugen** lässt sich die lokale Verarbeitung ohne Konten prüfen.
+Das Studio enthält ein deutsches Vue-Dashboard, CPU-Whisper, optionale lokale KI, YouTube und Content Rewards über MCP.
+Uploads und Einreichungen brauchen eine ausdrückliche Freigabe. Die Kontenanbindung ist noch nicht mit echten Uploads abgenommen.
+
+Die folgende Originaldokumentation beschreibt das separate Upstream-Programm. Für das Windows-Studio gilt die [Anleitung dieses Forks](WINDOWS.md).
+
+---
+
 <div align="center">
 
 # 🔥 ClipSmelt

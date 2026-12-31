@@ -24,3 +24,9 @@ campaigns/discovered/
 docs/*
 !docs/images/
 .private-words
+
+# Local Windows studio
+.venv-studio/
+youtube-client.json
+*.dpapi
+.ruff_cache/

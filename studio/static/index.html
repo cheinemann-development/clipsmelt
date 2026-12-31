@@ -1,0 +1,105 @@
+<!doctype html>
+<html lang="de">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ClipSmelt · Studio</title>
+<link rel="stylesheet" href="/static/style.css">
+<script defer src="/vue.js"></script><script defer src="/static/studio.js"></script>
+</head>
+<body>
+<div id="app" v-cloak>
+<header><div class="wrap bar">
+<div class="brand"><svg viewBox="0 0 36 36" aria-hidden="true"><rect width="36" height="36" rx="10" fill="#b5f96a"/><path d="M10 8L28 18 10 28V21L16 18 10 15Z" fill="#121610"/></svg> ClipSmelt <small>Studio</small></div>
+<nav><button v-for="n in tabs" :class="{active:tab===n}" @click="tab=n">{{n}}</button></nav>
+<span class="status"><i></i> Lokal · CPU</span>
+</div></header>
+<main class="wrap">
+<div class="line heading"><div><small class="eyebrow">YOUTUBE SHORTS &nbsp; / &nbsp; 9:16</small><h1>{{tab}}</h1></div>
+<button @click="sync" :disabled="busy">↻ &nbsp; Content Rewards abgleichen</button></div>
+<section class="metrics">
+<div><small>Aktive Kampagnen</small><b>{{s.synced?s.campaigns.length:'–'}}</b></div>
+<div><small>Vorschauen</small><b>{{jobs.filter(j=>j.phase==='preview'&&!j.demo).length}}</b></div>
+<div><small>Aufrufe · Studio</small><b>{{fmt(jobs.reduce((sum,j)=>sum+(j.views||0),0))}}</b></div>
+<div><small>CR-Konto · Gutgeschrieben</small><b>{{totals('paid')}}</b><small v-if="s.totals">Offen {{totals('pending')}}</small></div>
+</section>
+<div role="status" v-if="busy" class="notice"><span class="pulse"></span>{{s.busy||'Übertragen'}} …</div>
+<div role="alert" v-if="error||s.error" class="notice bad">{{error||s.error}}</div>
+<div v-if="tab==='Schnittplatz'" class="grid">
+<form @submit.prevent="render" ref="form" class="panel">
+<div class="line"><h2>Neuer Clip</h2><button class="link" type="button" :disabled="busy" @click="act('demo')">▷ Testclip erzeugen</button></div>
+<label>Kampagne<select name="campaign" v-model="cid">
+<option v-for="c in [...s.campaigns,s.local]" :value="c.id">{{c.name}} {{rate(c)}}</option>
+</select></label>
+<details v-if="cid!=='local'"><summary>Briefing ansehen</summary><p>{{campaign?.brief||'Briefing direkt im Creator-Konto prüfen.'}}</p></details>
+<div class="line"><label class="inline">Quelle</label><button type="button" class="link" @click="online=!online">{{online?'Datei auswählen':'YouTube-ID verwenden'}}</button></div>
+<div class="drop" v-if="!online">
+<span>{{file||'Video hier ablegen oder auswählen'}}</span>
+<small>MP4, MOV oder WebM · bis 4 GB</small><input type="file" name="source" accept="video/*" aria-label="Video" required @change="file=$event.target.files[0]?.name">
+</div>
+<label v-else>YouTube-Video-ID<input required name="source_id" pattern="[A-Za-z0-9_-]{11}" placeholder="11 Zeichen"></label>
+<div class="fields">
+<label>Sprache<select name="language"><option value="de">Deutsch</option><option value="en">English</option><option value="auto">Automatisch</option></select></label>
+<label>Min. Sek.<input name="low" type="number" value="15" min="3" max="180" required></label>
+<label>Max. Sek.<input name="high" type="number" value="45" min="3" max="180" required></label></div>
+<label>Pflichttext &amp; Hashtags<input name="tags" placeholder="@Marke #Kampagne" maxlength="400"></label>
+<details><summary>Untertitel, Werbehinweis & Ausschlüsse</summary>
+<label>Untertitel statt Whisper<input name="sub" type="file" accept=".srt,.vtt"></label>
+<label>Gesprochene Werbung am Anfang · WAV unter 10 s<input name="voice" type="file" accept=".wav"></label>
+<label>Begriffe ausschließen<input name="exclude" maxlength="500" placeholder="Durch Kommas trennen"></label>
+</details>
+<label class="check"><input type="checkbox" required name="rights" value="true">Ich darf die Quelle beziehen, bearbeiten und für diese Kampagne verwenden.</label>
+<button class="primary wide" :disabled="busy">Vorschau erstellen &nbsp; →</button>
+</form>
+<section class="panel"><div class="line"><h2>Vorschau</h2><small>1080 × 1920</small></div>
+<div v-if="!job" class="empty"><div class="frame"><div class="play">▷</div><div class="track"></div></div>
+<h3>Hier erscheint dein Short</h3><p>Starte mit dem Testclip oder wähle ein Video.<br>Jeder Upload braucht deine Freigabe.</p></div>
+<template v-else>
+<select aria-label="Clip wechseln" v-model="selected"><option v-for="j in jobs" :value="j.id">{{j.demo?'Testclip':j.campaign.name}} · {{stamp(j.created)}}</option></select>
+<div class="result">
+<video v-if="job.fingerprint" :src="'/video/'+job.id" controls preload="metadata" playsinline></video>
+<div><span class="badge">{{phases[job.phase]}}</span>
+<h3>{{job.title || job.campaign.name}}</h3>
+<p v-if="job.duration">{{job.duration}} s · ab {{job.start}} s<br>{{job.speech}} · {{job.ranker}}</p>
+<p v-if="job.error" class="warn">{{job.error}}</p>
+<p v-if="job.campaign.id!=='local'">{{job.campaign.name}}</p><p v-if="job.demo">Lokales Testbild mit Testton. Upload gesperrt.</p>
+<template v-if="job.video"><a :href="job.url" target="_blank" rel="noopener">Auf YouTube öffnen ↗</a>
+<p>{{job.visibility||'Sichtbarkeit offen'}} · {{job.processing||'wird geprüft'}}<br>{{fmt(job.views||0)}} Aufrufe</p>
+<p v-if="job.receipt">{{job.review}}<br>{{job.receipt}}</p>
+<p v-else-if="job.requested==='public'">{{left(job)}} Min. für die Einreichung</p>
+<button :disabled="busy" @click="act('refresh')">Status prüfen</button>
+<button v-if="!job.receipt&&job.requested==='public'" :disabled="busy||!left(job)" @click="submit">Jetzt einreichen</button>
+</template>
+<button v-if="['failed','preview'].includes(job.phase)" class="link" :disabled="busy" @click="discard">Lokal verwerfen</button>
+</div></div>
+<details v-if="job.text"><summary>Transkript der Passage</summary><p>{{job.text}}</p></details>
+<template v-if="job.phase==='preview'&&!job.demo">
+<button v-if="!s.channel" class="wide" @click="tab='Verbindungen'">YouTube verbinden →</button>
+<form v-else @submit.prevent="upload" :key="job.id">
+<label>Titel<input name="title" v-model="draftTitle" maxlength="100" required></label>
+<label>Beschreibung · Pflichttext am Anfang beibehalten<textarea name="description" rows="3" v-model="draftDescription" maxlength="4500" required></textarea></label>
+<label>Sichtbarkeit auf {{s.channel.name}}<select v-model="vis"><option value="private">Privat · Testupload</option><option v-if="job.campaign.id!=='local'&&s.can_submit" value="public">Öffentlich</option></select></label>
+<label class="check"><input type="checkbox" name="synthetic">Realistisch veränderte oder synthetische Inhalte</label>
+<label v-if="vis==='public'" class="check"><input type="checkbox" name="submit">Direkt nach der Veröffentlichung bei Content Rewards einreichen</label>
+<label class="check"><input type="checkbox" required>Ich habe den Clip, alle Rechte, das aktuelle Briefing, nötige Vorabfreigaben und die gesprochene sowie sichtbare Werbung geprüft. Kein Kinderinhalt.</label>
+<button class="primary wide" :disabled="busy">{{vis==='public'?'Öffentlich posten':'Privat hochladen'}}</button>
+</form></template>
+</template>
+</section></div>
+<section v-if="tab==='Kampagnen'" class="panel">
+<h2>Aktive YouTube-Kampagnen</h2>
+<p>Beigetretene oder eingeladene Kampagnen mit API-Zugriff. Sortiert nach CPM innerhalb derselben Währung. Individuelle Konditionen im Briefing prüfen.</p>
+<p v-if="s.synced">Letzter Abruf {{stamp(s.synced)}} · {{s.can_submit?'Einreichung verfügbar':'Keine Schreibfreigabe erkannt'}}</p>
+<button v-if="top" class="primary" @click="cid=top.id;tab=tabs[0]">Höchsten USD-CPM auswählen · {{top.name}} →</button>
+<div v-for="c in s.campaigns" :key="c.id" class="row"><div><h3>{{c.name}}</h3><b>{{rate(c)}}</b><p v-if="c.minimum">Mindestens {{fmt(c.minimum)}} Aufrufe</p><p>{{c.brief}}</p></div><button @click="cid=c.id; tab=tabs[0]">Auswählen →</button></div>
+<p v-if="!s.campaigns.length">{{s.synced?'Keine aktiven YouTube-Kampagnen gefunden.':'Mit Content Rewards abgleichen, um deine Kampagnen zu laden.'}}</p></section>
+<section v-if="tab==='Verbindungen'" class="panel">
+<h2>Lokale Einrichtung</h2>
+<div class="row"><div><h3>Content Rewards</h3><p>Mit dem persönlichen Konto anmelden. Für Einreichungen „Read and write“ auswählen. Die Statistik zu Gutschriften gilt für das gesamte Creator-Konto.</p></div><div><button :disabled="busy" @click="sync">Abgleichen</button> <button class="link" v-if="s.synced" :disabled="busy" @click="reconnect">Neu anmelden</button></div></div>
+<div class="row"><div><h3>YouTube · {{s.channel?.name || 'Nicht verbunden'}}</h3>
+<p>In Google Cloud die YouTube Data API v3 aktivieren. OAuth-Client vom Typ Desktop erstellen und die JSON-Datei unter <code>%LOCALAPPDATA%\ClipSmelt\Studio\youtube-client.json</code> speichern. Anschließend den Zielkanal auswählen.</p></div>
+<button :disabled="busy||!s.google" @click="act('youtube')">Kanal verbinden</button></div>
+<div class="row"><div><h3>Whisper · CPU / INT8</h3><p>Ohne Untertiteldatei wird das Sprachmodell beim ersten Schnitt heruntergeladen. Erkennung und Rendering laufen lokal.</p></div></div>
+<div class="row"><div><h3>Lokale KI · {{s.ai?'konfiguriert':'optional'}}</h3><p>Mit STUDIO_AI lässt sich ein lokaler OpenAI-kompatibler Endpunkt einbinden. Ohne Modell bewertet das Studio Sprache, Lautstärke und Satzgrenzen.</p></div></div>
+</section>
+<footer>ClipSmelt Studio &nbsp; / &nbsp; Windows &nbsp; · &nbsp; Lokale Vorschau mit manueller Freigabe</footer>
+</main></div></body></html>
