@@ -76,7 +76,7 @@ def video_filter(rf: Reframe, src_w: int, src_h: int, subs: str | None) -> str:
 
 def render(src: Path, start: float, end: float, words: list[dict], out_dir: Path, rf: Reframe,
            src_w: int, src_h: int, rules: dict, has_audio: bool = True, burn_captions: bool = True,
-           out_name: str = "clip.mp4") -> RenderResult:
+           out_name: str = "clip.mp4", *, logo: Path | None = None, logo_y: int = 222) -> RenderResult:
     """Render one clip into out_dir/clip.mp4. ffmpeg runs with cwd=out_dir so the
     subtitles filter gets a plain relative path (no Windows drive-letter escaping)."""
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -98,6 +98,11 @@ def render(src: Path, start: float, end: float, words: list[dict], out_dir: Path
         af = ["-af", f"{chain},aresample=48000"]
 
     vf = video_filter(rf, src_w, src_h, "captions.ass" if burn_captions else None)
+    if logo is not None:
+        cut += ["-i", str(logo.resolve())]
+        vf = vf.removesuffix("[v]") + (
+            f"[base];[base][1:v]overlay=x=(W-w)/2:y={int(logo_y)}:eof_action=repeat:repeatlast=1[v]"
+        )
     args = [*cut, "-filter_complex", vf, "-map", "[v]"]
     if has_audio:
         args += ["-map", "0:a:0", *af, "-c:a", "aac", "-b:a", "160k", "-ar", "48000"]

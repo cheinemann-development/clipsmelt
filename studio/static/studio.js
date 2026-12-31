@@ -2,6 +2,7 @@ const { createApp } = Vue
 createApp({
   data: () => ({
     tabs:['Schnittplatz','Kampagnen','Titelanalyse','Verbindungen'],tab:'Schnittplatz',
+    editor:null, timed:false, logo:null, tagInput:'', renderTags:'',
     edits:{}, storageInput:'', exporting:false, saved:'', autoMetrics:localStorage.getItem('autoMetrics')==='yes', count:1, resetKey:0, useAI:true, hook:'', profile:'speech',whisper:'auto',
     s:{jobs:[],campaigns:[],local:{id:'local',name:'Lokaler Schnitt'}},
     cid:'local', online:false, selected:'', file:'', vis:'private', pending:false, draftTitle:'', draftDescription:'',
@@ -9,6 +10,21 @@ createApp({
     uploaded:'Hochgeladen',submitted:'Eingereicht',uncertain:'Status unklar'}
   }),
   computed:{
+    active(){return this.s.profiles?.[this.cid]},
+    proposal(){return this.s.proposal?.campaign===this.cid?this.s.proposal:null},
+    spec(){return this.proposal||this.active},
+    specKey(){return this.cid+'/'+(this.spec?.id||'')},
+    dirty(){return !!this.editor&&(!!this.proposal||!!this.logo||JSON.stringify(this.editor.rules)!==JSON.stringify(this.active?.rules)||this.editor.offset!==this.active?.offset)},
+    chosen(){return this.editor?.ranges.filter(r=>r.selected)||[]},
+    cutError(){
+      if(!this.timed||!this.editor)return ''
+      if(!this.chosen.length||this.chosen.length>10)return '1 bis 10 Ausschnitte wählen.'
+      if(this.chosen.some(row=>!this.validCut(row)))return 'Markierte Zeiten korrigieren oder abwählen.'
+      if(this.chosen.some(row=>this.overlap(row)))return 'Die Auswahl enthält Überschneidungen.'
+      return ''
+    },
+    manual(){return this.requiresManual(this.job)},
+    checks(){return this.s.checks?.[this.job?.id]||[]},
     top(){return this.s.campaigns.find(c=>c.kind==='cpm'&&c.rate?.currency==='usd')},
     jobs(){return this.s.jobs.filter(j=>!j.removed)},
     draftKey(){return [this.job?.id,this.job?.phase,this.job?.revision].join('/')},
@@ -22,7 +38,7 @@ createApp({
     },
     reviewed(){
       const r=this.job?.copy_review
-      return r&&r.title===this.draftTitle&&r.description===this.draftDescription&&r.hook===this.hook.trim()&&!this.changedHook
+      return r&&!!r.text&&r.title===this.draftTitle&&r.description===this.draftDescription&&r.hook===this.hook.trim()&&!this.changedHook
     },
     batch(){return this.job?.batch?this.jobs.filter(j=>j.batch===this.job.batch):[]},
     publicJobs(){return this.s.jobs.filter(j=>j.video&&j.requested==='public'&&j.owner===this.s.channel?.id)},
@@ -33,6 +49,15 @@ createApp({
   watch:{
     's.video_folder'(value){this.storageInput=value||''},
     autoMetrics(value){localStorage.setItem('autoMetrics', value?'yes':'no')},
+    specKey:{immediate:true,handler(){
+      const spec=this.spec
+      this.logo=null
+      this.editor=spec?JSON.parse(JSON.stringify({rules:spec.rules,ranges:spec.ranges,offset:spec.offset})):null
+      this.tagInput=spec?.rules.tags.join(' ')||''
+      this.renderTags=this.active?.rules.tags.join(' ')||''
+      this.timed=!!spec?.ranges.length
+      if(spec?.rules.file_only||this.isPodcast(this.campaign))this.online=false
+    }},
     hookKey(){this.saved='';this.hook=this.job?.hook||''},
     draftKey(key,previous){
       if(this.selected==='blank')delete this.edits[previous]
@@ -45,6 +70,56 @@ createApp({
     online(){this.file=''}
   },
   methods:{
+    requiresManual(job){
+      const c=job?.campaign
+      return !!job?.rules?.manual||!!this.s.profiles?.[c?.id]?.rules.manual||this.isPodcast(c)
+    },
+    isPodcast(c){
+      const text=[c?.name,c?.brief].join(' ').toLowerCase()
+      return text.includes('higgsfield')&&text.includes('20vc')
+    },
+    seconds(value){
+      if(!/^(?:\d{1,2}:)?\d{1,3}:[0-5]\d$/.test(value))return NaN
+      const parts=value.split(':').map(Number)
+      if(parts.length===3&&parts[1]>59)return NaN
+      return parts.reduce((s,n)=>60*s+n,0)
+    },
+    lengthOf(row){return this.seconds(row.end)-this.seconds(row.start)},
+    validCut(row){
+      const {rules,offset}=this.editor
+      const seconds=this.lengthOf(row)
+      return Number.isFinite(offset)&&this.seconds(row.start)+offset>=0&&this.seconds(row.end)+offset<=14400&&seconds>=rules.low&&seconds<=rules.high
+    },
+    overlap(row){return this.chosen.some(r=>r!==row&&this.seconds(row.start)<this.seconds(r.end)&&this.seconds(r.start)<this.seconds(row.end))},
+    chooseCuts(){
+      this.editor.ranges.forEach(r=>r.selected=false)
+      for(const row of this.editor.ranges){
+        if(this.chosen.length>=10)break
+        row.selected=this.validCut(row)&&!this.overlap(row)
+      }
+    },
+    importBrief(){
+      const file=this.$refs.brief.files[0]
+      if(!file){this.error='Briefing als Markdown oder TXT auswählen.';return}
+      if((this.dirty||this.s.proposal)&&!confirm('Offenen Entwurf durch einen neuen Import ersetzen?'))return
+      const data=new FormData()
+      data.set('campaign',this.cid)
+      data.set('brief',file)
+      this.send('briefing',data)
+    },
+    saveProfile(discard=false){
+      const data=new FormData()
+      data.set('campaign',this.cid)
+      data.set('revision',this.spec.id)
+      if(discard)data.set('discard','true')
+      else{
+        if(!confirm('Geprüftes Profil für '+this.campaign.name+' speichern?'+(this.active&&this.dirty?' Bei neuen Regeln oder neuem Logo müssen alte Vorschauen neu geschnitten werden.':'')))return
+        data.set('confirmed','true')
+        data.set('data',JSON.stringify(this.editor))
+        if(this.logo)data.set('logo',this.logo)
+      }
+      this.send('profile',data)
+    },
     fmt(n){return n.toLocaleString('de-DE')},
     stamp(t){return new Date(t*1000).toLocaleString('de-DE',{dateStyle:'short',timeStyle:'short'})},
     left(j){return Math.max(0,Math.ceil((j.sent+1800-this.s.now)/60))},
@@ -127,7 +202,12 @@ createApp({
         count:1,useAI:true,vis:'private',draftTitle:'',draftDescription:'',hook:'',error:'',resetKey:this.resetKey+1})
     },
     render(event){
+      if(this.dirty||this.cutError)return
       const form=new FormData(event.target)
+      if(this.active){
+        form.set('brief_id',this.active.id)
+        if(this.timed)form.set('selection',JSON.stringify(this.chosen))
+      }
       for(const field of ['source','voice','sub','vocals'])if(!form.get(field)?.size)form.delete(field)
       this.send('render',form)
     },
@@ -159,7 +239,7 @@ createApp({
       const data=new FormData(event.target)
       const submit=data.has('submit')
       if(!confirm((this.vis==='public'?'Öffentlich':'Privat')+' auf '+this.s.channel.name+' hochladen'+(submit?' und bei Content Rewards einreichen':'')+'?'))return
-      this.act('upload',{approved:true,title:data.get('title'),description:data.get('description'),submit,
+      this.act('upload',{approved:true,verified:data.has('verified'),spoken:data.has('spoken'),title:data.get('title'),description:data.get('description'),submit,
         channel:this.s.channel.id,visibility:this.vis,synthetic:data.has('synthetic'),fingerprint:this.job.fingerprint})
     }
   },

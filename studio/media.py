@@ -14,7 +14,7 @@ import httpx
 from clipagent.media import captions, reframe, render, transcribe
 from clipagent.media import ffmpeg as ff
 
-from . import editorial
+from . import briefing, editorial
 from .accounts import Problem
 
 
@@ -311,7 +311,20 @@ def prepare(folder, job, progress):
         or not 1 <= info.duration <= 14400
     ):
         raise Problem("Video mit Ton und höchstens vier Stunden Länge erforderlich.")
+    cuts = job.get("cuts")
+    if cuts and any(c["end"] > info.duration for c in cuts):
+        raise Problem(
+            "Zeitmarke hinter dem Videoende. Originaldatei und Versatz prüfen."
+        )
     transcript = recognize(folder, job, info.duration, progress)
+    if cuts:
+        progress("Zeitmarken mit Untertiteln abgleichen")
+        return (
+            info,
+            transcript,
+            briefing.timed_clips(cuts, transcript["words"], job["exclude"]),
+            "Zeitmarken aus Briefing",
+        )
     progress("Sprachpausen und Lautstärke auswerten")
     limit = batch_count(job.get("count", 1), info.duration, job["low"])
     high = job["high"]
@@ -368,6 +381,8 @@ def render_clip(source_folder, folder, job, info, transcript, winner, ranker):
             "caption_words": 2,
             "caption_accent": "#B4FF67",
         },
+        logo=source_folder / "campaign.png" if job.get("logo") else None,
+        logo_y=briefing.POSITIONS[job.get("rules", {}).get("position", "top")],
     )
     # Optional creator-recorded voiceover. Attenuate source only during speech.
     voice = source_folder / "voice.wav"
@@ -413,6 +428,9 @@ def render_clip(source_folder, folder, job, info, transcript, winner, ranker):
         "start": round(start, 2),
         "text": winner["text"],
         "ranker": ranker,
+        "cut": {k: winner[k] for k in ("label", "note") if k in winner},
+        "rendered_logo": job.get("logo", ""),
+        "voice_mixed": sponsored and voice.exists(),
         "title": re.sub("[<>]", "", winner["text"])[:86],
         "prefix": prefix,
         "description": prefix if sponsored else job["tags"],

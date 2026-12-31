@@ -32,20 +32,75 @@
 <option v-for="c in [...s.campaigns,s.local]" :value="c.id">{{c.name}} {{rate(c)}}</option>
 </select></label>
 <details v-if="cid!=='local'"><summary>Briefing ansehen</summary><p>{{campaign?.brief||'Briefing direkt im Creator-Konto prüfen.'}}</p></details>
-<div class="line"><label class="inline">Quelle</label><button type="button" class="link" @click="online=!online">{{online?'Datei auswählen':'YouTube-ID verwenden'}}</button></div>
+<fieldset class="ai-box briefing" v-if="campaign" :key="specKey" :disabled="busy">
+<div class="line"><strong>Kampagnenprofil</strong><small>{{proposal?'Entwurf':active?'Gespeichert':'Lokal'}}</small></div>
+<details :open="!spec"><summary>Briefing importieren</summary>
+<label>Markdown oder Text · bis 64 KiB<input type="file" ref="brief" accept=".md,.markdown,.txt"></label>
+<button type="button" class="wide" @click="importBrief">Mit {{s.magnitude?'Magnitude':'lokaler KI'}} auslesen</button>
+<small>Der Text geht nur an das lokale Modell. Verlinkte Dateien separat auswählen.</small></details>
+<p class="warn" v-if="!spec&&isPodcast(campaign)">Für 20VC zuerst das Briefing importieren und das Original-Logo hinterlegen.</p>
+<template v-if="editor">
+<p v-if="spec.warning" class="warn">{{spec.warning}}</p>
+<p v-if="spec.model">{{spec.model}} · {{editor.ranges.length}} Zeitbereiche</p>
+<p v-if="spec.is_20vc">20VC · Originaldatei verwenden. Zeitmarken mit der Aufnahme abgleichen. Whop und die Pflicht zu Instagram vor der Veröffentlichung klären.</p>
+<details :open="!!proposal"><summary>Regeln &amp; Wasserzeichen</summary>
+<div class="fields">
+<label>Sprache<select v-model="editor.rules.language"><option value="de">Deutsch</option><option value="en">English</option><option value="auto">Auto</option></select></label>
+<label>Min. s<input type="number" v-model.number="editor.rules.low" min="3" max="180"></label>
+<label>Max. s<input type="number" v-model.number="editor.rules.high" min="3" max="180"></label></div>
+<label>Pflicht-Tags<input v-model="tagInput" @input="editor.rules.tags=$event.target.value.split(/[\s,]+/).filter(Boolean)" maxlength="400"></label>
+<label class="check"><input type="checkbox" v-model="editor.rules.file_only">Nur freigegebene Originaldatei</label>
+<label class="check"><input type="checkbox" v-model="editor.rules.hook">Eigener Einstieg in den ersten 2 Sekunden</label>
+<label class="check"><input type="checkbox" v-model="editor.rules.manual">Manuell einreichen</label>
+<label class="check"><input type="checkbox" v-model="editor.rules.watermark">Durchgehendes Wasserzeichen</label>
+<template v-if="editor.rules.watermark">
+<label>Original-Logo · PNG bis 8 MiB<input type="file" accept="image/png" @change="logo=$event.target.files[0]||null"></label>
+<small>{{logo?'Neues Logo ausgewählt':spec.logo?'Gespeichertes Logo aktiv':'PNG erforderlich'}}</small>
+<label>Platzierung<select v-model="editor.rules.position"><option value="top">Oben unter dem Werbehinweis</option><option value="center">Oberes Drittel</option><option value="bottom">Unter den Untertiteln</option></select></label>
+</template>
+<label>Inhalt &amp; Grenzen<textarea rows="4" v-model="editor.rules.content" maxlength="1800"></textarea></label>
+<label>Freigabe &amp; Einreichung<textarea rows="3" v-model="editor.rules.approval" maxlength="900"></textarea></label>
+<label>Publikum<textarea rows="2" v-model="editor.rules.audience" maxlength="400"></textarea></label>
+<div class="speech-settings"><label>Engagement in %<input type="number" step="any" min="0" max="100" v-model.number="editor.rules.engagement"></label><label>Tage online<input type="number" min="0" max="3650" v-model.number="editor.rules.days"></label></div>
+</details>
+<label class="check"><input type="checkbox" v-model="timed">Schnittliste statt automatischer Auswahl</label>
+<template v-if="timed">
+<div class="line"><strong>{{chosen.length}} / 10 gewählt</strong><button class="link" type="button" @click="chooseCuts">Bis zu 10 passende wählen</button><button type="button" class="link" @click="editor.ranges.forEach(r=>r.selected=false)">Leeren</button></div>
+<small>Auswahl nach Reihenfolge, Dauer und Überschneidung. Aussage und Übergänge bitte prüfen.</small>
+<div class="cuts">
+<div v-for="(r,i) in editor.ranges" :key="i" class="cut">
+<label class="check"><input type="checkbox" v-model="r.selected">{{i+1}} · {{r.label||'Ausschnitt'}}</label>
+<div class="timing"><input :aria-label="'Start '+(i+1)" v-model.trim="r.start" placeholder="00:00" maxlength="12">–<input :aria-label="'Ende '+(i+1)" v-model.trim="r.end" placeholder="00:45" maxlength="12">
+<small :class="{warn:!validCut(r)||r.selected&&overlap(r)}">{{!validCut(r)?'Prüfen':r.selected&&overlap(r)?'Überlappt':lengthOf(r)+' s'}}</small></div>
+<small v-if="r.note">{{r.note}}</small>
+</div></div>
+<button type="button" class="link" :disabled="editor.ranges.length>=150" @click="editor.ranges.push({start:'',end:'',label:'',note:'',selected:true})">+ Zeitbereich</button>
+<label>Versatz für alle Stellen in Sekunden<input type="number" step="0.001" min="-14400" max="14400" v-model.number="editor.offset"></label>
+<small>Positiv verschiebt den Schnitt nach hinten. Einzelne Zeiten als MM:SS oder H:MM:SS.</small>
+<p v-if="cutError" class="warn">{{cutError}}</p>
+</template>
+<p v-if="dirty">Vorgaben mit dem Briefing abgleichen und vor dem Schnitt speichern.</p>
+<button type="button" class="wide" @click="saveProfile()">{{dirty?'Profil prüfen & speichern':'Schnittliste speichern'}}</button>
+<button type="button" v-if="proposal" class="link" @click="saveProfile(true)">Import verwerfen</button>
+</template>
+</fieldset>
+<div class="line"><label class="inline">Quelle</label><button v-if="!spec?.rules.file_only&&!isPodcast(campaign)" type="button" class="link" @click="online=!online">{{online?'Datei auswählen':'YouTube-ID verwenden'}}</button></div>
 <div class="drop" v-if="!online">
 <span>{{file||'Video hier ablegen oder auswählen'}}</span>
 <small>MP4, MOV oder WebM · bis 4 GB</small><input type="file" name="source" accept="video/*" aria-label="Video" required @change="file=$event.target.files[0]?.name">
 </div>
 <label v-else>YouTube-Video-ID<input required name="source_id" pattern="[A-Za-z0-9_-]{11}" placeholder="11 Zeichen"></label>
-<div class="fields">
+<label class="check" v-if="active?.rules.file_only" :key="specKey"><input type="checkbox" required name="original" value="true">Das ist die freigegebene Originaldatei. Zeitversatz geprüft.</label>
+<div v-if="active"><p>{{active.rules.language.toUpperCase()}} · {{active.rules.low}}–{{active.rules.high}} Sekunden · {{active.rules.watermark?'mit Logo':'ohne Logo'}}</p>
+<input type="hidden" name="language" :value="active.rules.language"><input type="hidden" name="low" :value="active.rules.low"><input type="hidden" name="high" :value="active.rules.high"></div>
+<div class="fields" v-else>
 <label>Sprache<select name="language"><option value="de">Deutsch</option><option value="en">English</option><option value="auto">Automatisch</option></select></label>
 <label>Min. Sek.<input name="low" type="number" value="15" min="3" max="180" required></label>
 <label>Max. Sek.<input name="high" type="number" value="45" min="3" max="180" required></label></div>
-<label>Clips aus diesem Video<select name="count" v-model.number="count">
+<label v-if="!timed">Clips aus diesem Video<select name="count" v-model.number="count">
 <option :value="0">Automatisch · bis zu 10 Clips</option><option v-for="n in 10" :value="n">{{n===1?'Ein Clip':'Bis zu '+n+' Clips'}}</option>
 </select></label>
-<small v-if="count!==1">{{count===0?'Etwa ein Clip je voller Minute. ':''}}Jeder Ausschnitt wird nur einmal verwendet. Je nach Länge und Inhalt können es weniger werden.</small>
+<small v-if="!timed&&count!==1">{{count===0?'Etwa ein Clip je voller Minute. ':''}}Jeder Ausschnitt wird nur einmal verwendet. Je nach Länge und Inhalt können es weniger werden.</small>
 <div class="speech-settings">
 <label>Tonspur<select name="profile" v-model="profile"><option value="speech">Gespräch</option><option value="rap">Rap / Musik</option></select></label>
 <label>Whisper-Modell<select name="whisper" v-model="whisper">
@@ -60,7 +115,7 @@
 <label>Separate Gesangsspur (optional)<input name="vocals" type="file" accept=".wav,.flac,.mp3,.m4a,.ogg"></label>
 <small>Nur für die Erkennung. Gleicher Beginn und gleiche Länge wie das Video, inklusive Intro. Max. 1 GiB.</small>
 </div>
-<label>{{cid==='local'?'Eigene Hashtags (optional)':'Pflichttext & Hashtags'}}<input :key="cid" name="tags" placeholder="@Marke #Kampagne" maxlength="400"></label>
+<label>{{cid==='local'?'Eigene Hashtags (optional)':'Pflichttext & Hashtags'}}<input :key="specKey" v-model="renderTags" name="tags" placeholder="@Marke #Kampagne" maxlength="400"></label>
 <details><summary>Untertitel & Ausschlüsse{{cid!=='local'?' · Werbehinweis':''}}</summary>
 <label>Untertitel statt Whisper<input name="sub" type="file" accept=".srt,.vtt"></label>
 <label v-if="cid!=='local'">Gesprochene Werbung am Anfang · WAV unter 10 s<input name="voice" type="file" accept=".wav"></label>
@@ -74,7 +129,8 @@
 </div>
 <label class="check"><input type="checkbox" required name="rights" value="true">Ich darf die Quelle beziehen, bearbeiten und {{cid==='local'?'für meinen Clip':'für diese Kampagne'}} verwenden.</label>
 <p class="storage">Videoordner · {{s.video_folder||s.default_folder}} <button type="button" class="link" @click="tab='Verbindungen'">Ändern</button></p>
-<button class="primary wide" :disabled="busy">{{count===1?'Vorschau erstellen':'Stapel erstellen'}} &nbsp; →</button>
+<p v-if="active">Vor dem Schnitt den gesprochenen Werbehinweis prüfen oder oben als WAV ergänzen.</p>
+<button class="primary wide" :disabled="busy||dirty||!!cutError||!spec&&isPodcast(campaign)">{{timed?chosen.length+' Ausschnitte erstellen':count===1?'Vorschau erstellen':'Stapel erstellen'}} &nbsp; →</button>
 </form>
 <section class="panel"><div class="line"><h2>Vorschau</h2><small>1080 × 1920</small></div>
 <details class="cleanup" v-if="jobs.length||s.scan"><summary>Clipliste aufräumen</summary>
@@ -104,9 +160,10 @@
 <template v-if="job.video"><a :href="job.url" target="_blank" rel="noopener">Auf YouTube öffnen ↗</a>
 <p>{{job.visibility||'Sichtbarkeit offen'}} · {{job.processing||'wird geprüft'}}<br>{{fmt(job.views||0)}} Aufrufe</p>
 <p v-if="job.receipt">{{job.review}}<br>{{job.receipt}}</p>
+<p v-else-if="manual">Manuell einreichen · {{job.rules?.approval}}</p>
 <p v-else-if="job.requested==='public'">{{left(job)}} Min. für die Einreichung</p>
 <button :disabled="busy" @click="act('refresh')">Status prüfen</button>
-<button v-if="!job.receipt&&job.requested==='public'" :disabled="busy||!left(job)" @click="submit(job.id)">Jetzt einreichen</button>
+<button v-if="!manual&&!job.receipt&&job.requested==='public'" :disabled="busy||!left(job)" @click="submit(job.id)">Jetzt einreichen</button>
 </template>
 <button type="button" v-if="job.fingerprint" :disabled="busy" @click="saveVideo">Speichern unter …</button>
 <small v-if="saved">{{saved}}</small>
@@ -141,19 +198,35 @@
 <p class="warn" v-if="missingPrefix">Pflichttext am Anfang wiederherstellen. Danach eine neue Zeile beginnen.</p>
 <details><summary>Briefing &amp; Pflichttext</summary><p>{{job.campaign.brief||'Kein Briefing übermittelt.'}}</p><p>{{job.prefix??job.description}}</p></details>
 <div class="ai-box">
-<div class="line"><strong>Briefing prüfen</strong><button type="button" class="link" v-if="job.campaign.brief&&job.base_hash" :disabled="changedHook||!draftTitle.trim()" @click="review">Entwurf prüfen</button></div>
+<div class="line"><strong>Briefing prüfen</strong><button type="button" class="link" v-if="(job.campaign.brief||job.rules)&&job.base_hash" :disabled="changedHook||!draftTitle.trim()" @click="review">Entwurf prüfen</button></div>
 <p v-if="reviewed&&job.copy_review.text">{{job.copy_review.text}}</p>
 <p v-else-if="job.copy_review" class="warn">Entwurf geändert. Prüfung bitte aktualisieren.</p>
 <small>Die KI prüft nur vorliegende Texte. Bild, Ton und vollständige Regeln im Creator-Konto selbst prüfen.</small>
 </div>
 </template>
+<div class="ai-box briefing" v-if="job.rules||checks.length">
+<strong>Prüfung vor dem Upload</strong>
+<p class="warn" v-for="issue in checks">{{issue}}</p>
+<template v-if="job.rules">
+<p v-if="job.cut?.label">{{job.cut.label}} · {{job.cut.note}}</p>
+<p v-if="!checks.length&&!changedHook&&!missingPrefix&&draftTitle.trim()">✓ Profildaten, Dauer, Pflichttext und Renderdaten passen. Vor dem Senden wird die MP4 erneut geprüft.</p>
+<p v-if="!reviewed" class="warn">Entwurf prüfen. Ohne aktuelle Textprüfung bleibt der Upload gesperrt.</p>
+<p>{{job.rules.content}}</p>
+<p>{{job.rules.approval}}</p>
+<p v-if="manual">Nur manuell einreichen. Plattformen und nötige Freigaben vorab klären.</p>
+<p v-if="job.is_20vc">20VC · Englische Untertitel, Namen und Zahlen am Ton prüfen. Keine sinnverändernden Schnitte. Instagram und Whop vorab klären. Likes sichtbar lassen, Demografie und Freigabeticket nachreichen.</p>
+<small v-if="job.rules.audience||job.rules.engagement||job.rules.days">Nach Veröffentlichung · {{job.rules.audience}} {{job.rules.engagement?job.rules.engagement+' % Engagement · ':''}}{{job.rules.days?job.rules.days+' Tage online':''}}</small>
+<div :key="[draftTitle,draftDescription,job.fingerprint,job.copy_review?.text,vis].join('/')">
+<label class="check"><input type="checkbox" name="verified" required>Textprüfung gelesen. Quelle, Kontext, Zahlen, Untertitel, Einstieg und ggf. durchgehend lesbares Logo geprüft.</label>
+<label class="check"><input type="checkbox" name="spoken" required>{{job.voice_mixed?'WAV eingemischt.':'Ohne separate WAV.'}} Der Werbehinweis ist in den ersten 10 Sekunden hörbar.</label>
+</div></template></div>
 <button v-if="!s.channel" type="button" class="wide" @click="tab='Verbindungen'">YouTube verbinden →</button>
 <template v-else>
 <label>Sichtbarkeit auf {{s.channel.name}}<select v-model="vis"><option value="private">Privat · Testupload</option><option v-if="!own&&s.can_submit" value="public">Öffentlich</option></select></label>
 <label class="check"><input type="checkbox" name="synthetic">Realistisch veränderte oder synthetische Inhalte</label>
-<label v-if="vis==='public'" class="check"><input type="checkbox" name="submit">Direkt nach der Veröffentlichung bei Content Rewards einreichen</label>
+<label v-if="vis==='public'&&!manual" class="check"><input type="checkbox" name="submit">Direkt nach der Veröffentlichung bei Content Rewards einreichen</label>
 <label class="check"><input :key="[draftTitle,draftDescription,job.fingerprint,s.channel.id,vis].join('/')" type="checkbox" required>{{own?'Ich habe Clip und Rechte geprüft. Keine bezahlte Produktplatzierung und kein Kinderinhalt.':'Ich habe den Clip, alle Rechte, das aktuelle Briefing, nötige Vorabfreigaben und die gesprochene sowie sichtbare Werbung geprüft. Kein Kinderinhalt.'}}</label>
-<button class="primary wide" :disabled="busy||changedHook||!!missingPrefix||!draftTitle.trim()">{{vis==='public'?'Öffentlich posten':'Privat hochladen'}}</button>
+<button class="primary wide" :disabled="busy||changedHook||!!missingPrefix||!draftTitle.trim()||!!checks.length||!!job.rules&&!reviewed">{{vis==='public'?'Öffentlich posten':'Privat hochladen'}}</button>
 </template>
 </fieldset></form></template>
 </template>
@@ -170,7 +243,7 @@
 <div v-for="j in s.jobs.filter(j=>j.removed)" class="row"><div>{{j.title}} · {{phases[j.phase]}}<p v-if="j.receipt">{{j.review}} · {{j.receipt}}</p>
 <a v-if="j.video" :href="j.url" target="_blank" rel="noopener">Auf YouTube öffnen ↗</a></div>
 <button v-if="j.video" :disabled="busy" @click="act('refresh',{job:j.id})">Status prüfen</button>
-<button v-if="j.video&&!j.receipt&&j.requested==='public'&&left(j)" :disabled="busy" @click="submit(j.id)">Jetzt einreichen</button></div></details>
+<button v-if="!requiresManual(j)&&j.video&&!j.receipt&&j.requested==='public'&&left(j)" :disabled="busy" @click="submit(j.id)">Jetzt einreichen</button></div></details>
 <div class="line"><h2>{{s.channel?.name||'YouTube'}} · Öffentliche Studio-Uploads</h2>
 <button :disabled="busy||!publicJobs.length" @click="act('metrics')">Aufrufe aktualisieren</button></div>
 <p>Verglichen wird je Clip die erste Messung 24 bis 48 Stunden nach dem Upload. In diesem Zeitraum einmal aktualisieren oder die automatische Messung einschalten. Private Tests zählen nicht. Die Aufrufe hängen auch vom Inhalt und der Zielgruppe ab.</p>

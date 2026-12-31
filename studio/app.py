@@ -20,7 +20,7 @@ from fastapi.responses import FileResponse, JSONResponse
 from pydantic import BaseModel, Field
 
 from . import accounts as remote
-from . import editorial, media
+from . import briefing, editorial, media
 from .accounts import Problem
 
 ORIGIN = "http://127.0.0.1:8765"
@@ -68,6 +68,8 @@ class Action(BaseModel):
     model: str = Field(default="", max_length=300)
     visibility: Literal["private", "public"] = "private"
     approved: bool = False
+    verified: bool = False
+    spoken: bool = False
     submit: bool = False
     synthetic: bool = False
     title: str = Field(default="", max_length=100)
@@ -85,6 +87,7 @@ class Studio:
         self.token = secrets.token_urlsafe(32)
         self.busy = self.error = ""
         self.models = []
+        self.proposal = None
         self.scan_result = None
         self.stage_prefix = ""
         self.file = root / "state.json"
@@ -115,6 +118,19 @@ class Studio:
         with self.lock:
             return dict(
                 **json.loads(json.dumps(self.data)),
+                proposal=self.proposal,
+                checks={
+                    job["id"]: briefing.issues(
+                        job,
+                        self.active(job),
+                        job.get("title", ""),
+                        job.get("description", ""),
+                    )
+                    for job in self.data["jobs"]
+                    if job["phase"] == "preview"
+                    and not job.get("removed")
+                    and job["campaign"]["id"] != "local"
+                },
                 token=self.token,
                 busy=self.busy,
                 error=self.error,
@@ -128,6 +144,20 @@ class Studio:
                 google=(self.root / "youtube-client.json").exists(),
                 now=time.time(),
             )
+
+    def active(self, job):
+        return self.data.get("profiles", {}).get(job["campaign"]["id"])
+
+    def import_brief(self, campaign, raw):
+        self.progress("Briefing auswerten · lokale KI und Zeitmarken")
+        self.proposal = briefing.proposal(campaign, raw, self.data.get("model", ""))
+
+    def review(self, job, a):
+        self.progress("Entwurf mit Kampagnenbriefing vergleichen")
+        review = editorial.local(
+            editorial.check, job, a.title, a.description, self.data.get("model", "")
+        )
+        self.save(job, copy_review=review)
 
     def start(self, func, *args):
         with self.lock:
@@ -255,7 +285,7 @@ class Studio:
                     # Only remove studio-generated files, never an extra user export.
                     for file in folder.iterdir():
                         if re.fullmatch(
-                            r"(?:clip\.mp4|captions\.(?:srt|ass)|(?:voice|vocals)\.wav|mix\.mp4|opening\.ass|opening-[a-f0-9]{32}\.mp4|source\.[a-zA-Z0-9.]+)",
+                            r"(?:clip\.mp4|campaign\.png|captions\.(?:srt|ass)|(?:voice|vocals)\.wav|mix\.mp4|opening\.ass|opening-[a-f0-9]{32}\.mp4|source\.[a-zA-Z0-9.]+)",
                             file.name,
                         ):
                             file.unlink(missing_ok=True)
@@ -360,9 +390,18 @@ class Studio:
             self.data["jobs"].insert(0, job)
             self.save(job, phase="rendering")
         try:
+            if job.get("logo"):
+                logo = briefing.logo_path(self.root, job["logo"])
+                if not logo.is_file() or digest(logo) != job["logo"]:
+                    raise Problem(
+                        "Logo fehlt oder wurde verändert. Profil erneut speichern."
+                    )
+                shutil.copyfile(logo, source_folder / "campaign.png")
             info, transcript, clips, ranker = media.prepare(
                 source_folder, job, self.progress
             )
+            template.pop("cuts", None)
+            job.pop("cuts", None)
             batch = [job]
             for _ in clips[1:]:
                 batch.append(dict(template, id=uuid.uuid4().hex, key=str(uuid.uuid4())))
@@ -426,6 +465,7 @@ class Studio:
             raise
         finally:
             self.stage_prefix = ""
+            (source_folder / "campaign.png").unlink(missing_ok=True)
             (source_folder / "vocals.wav").unlink(missing_ok=True)
             for file in source_folder.glob("source.*"):
                 file.unlink(missing_ok=True)
@@ -500,6 +540,7 @@ class Studio:
     def submit(self, service, job, wait=False):
         if (
             job.get("receipt")
+            or briefing.manual(job, self.active(job))
             or job["campaign"]["id"] == "local"
             or job.get("requested") != "public"
         ):
@@ -562,6 +603,36 @@ class Studio:
             for other in self.data["jobs"]
         ):
             raise Problem("Identischer Clip bereits hochgeladen oder Status unklar.")
+        active = self.active(job)
+        if a.submit and briefing.manual(job, active):
+            raise Problem("Dieses Briefing erfordert eine manuelle Einreichung.")
+        if self.proposal and self.proposal["campaign"] == job["campaign"]["id"]:
+            raise Problem("Offenen Briefing-Import zuerst bestätigen oder verwerfen.")
+        errors = briefing.issues(
+            job,
+            active,
+            a.title,
+            a.description,
+            media.ff.probe(path) if active else None,
+        )
+        if errors:
+            raise Problem(" ".join(errors))
+        if active:
+            review = job.get("copy_review") or {}
+            if not (
+                review.get("text")
+                and review.get("title") == a.title
+                and review.get("description") == a.description
+                and review.get("hook") == job.get("hook", "")
+            ):
+                self.review(job, a)
+                raise Problem(
+                    "Textprüfung aktualisiert. Hinweise lesen und erneut freigeben."
+                )
+            if not a.verified or not a.spoken:
+                raise Problem(
+                    "Quelle, Aussage, Untertitel, Logo und hörbare Werbung prüfen und bestätigen."
+                )
         if a.visibility == "public":
             if job["campaign"]["id"] == "local":
                 raise Problem("Öffentliche Uploads benötigen eine aktive Kampagne.")
@@ -673,20 +744,20 @@ class Studio:
                 return self.generate(job)
             if a.action == "hook":
                 return self.change_hook(job, a.hook.strip(), hook_error="")
-            if job["campaign"]["id"] == "local" or not job["campaign"].get("brief"):
+            if job["campaign"]["id"] == "local" or not (
+                job["campaign"].get("brief") or job.get("rules")
+            ):
                 raise Problem(
                     "Kein Briefing verfügbar. Vorgaben im Creator-Konto prüfen."
                 )
-            self.progress("Entwurf mit Kampagnenbriefing vergleichen")
-            review = editorial.local(
-                editorial.check, job, a.title, a.description, self.data.get("model", "")
-            )
-            return self.save(job, copy_review=review)
+            return self.review(job, a)
         if a.action == "upload":
             return self.publish(job, a)
         if not job.get("video"):
             raise Problem("Kein bestätigter Upload.")
         if a.action == "submit" and a.approved:
+            if briefing.manual(job, self.active(job)):
+                raise Problem("Manuelle Einreichung laut Briefing.")
             if time.time() - job["sent"] >= WINDOW:
                 raise Problem("30-Minuten-Fenster abgelaufen. Creator-Konto prüfen.")
             return self.submit(remote.youtube(self.vault), job)
@@ -780,9 +851,74 @@ def build(root):
         studio.start(studio.action, a)
         return {"accepted": True}
 
+    def target_campaign(cid):
+        campaign = next(
+            (c for c in studio.data["campaigns"] if c["id"] == cid and cid != "local"),
+            None,
+        )
+        if not campaign:
+            raise HTTPException(400, "Aktive Kampagne wählen.")
+        return campaign
+
+    @app.post("/briefing", status_code=202)
+    def import_brief(campaign: str = Form(), brief: UploadFile = ...):
+        if (
+            not (brief.filename or "").lower().endswith((".md", ".txt", ".markdown"))
+            or not brief.size
+            or brief.size > 65536
+        ):
+            raise HTTPException(400, "Markdown oder TXT mit bis zu 64 KiB wählen.")
+        studio.start(studio.import_brief, target_campaign(campaign), brief.file.read())
+        return {"accepted": True}
+
+    @app.post("/profile")
+    def profile(
+        campaign: str = Form(),
+        revision: str = Form(),
+        data: str = Form(""),
+        confirmed: bool = Form(False),
+        discard: bool = Form(False),
+        logo: UploadFile | None = None,
+    ):
+        with studio.lock:
+            if studio.busy:
+                raise HTTPException(409, "Auftrag läuft noch.")
+            target = target_campaign(campaign)
+            profiles = studio.data.get("profiles", {})
+            pending = studio.proposal and studio.proposal["campaign"] == campaign
+            original = studio.proposal if pending else profiles.get(campaign)
+            if not original or original["id"] != revision:
+                raise HTTPException(409, "Profil geändert. Auswahl aktualisieren.")
+            if discard and pending:
+                studio.proposal = None
+                studio.error = ""
+                return {"discarded": True}
+            if not confirmed or (logo and (not logo.size or logo.size > 8 * 1024**2)):
+                raise HTTPException(
+                    400, "Profil bestätigen und PNG-Größe prüfen (max. 8 MiB)."
+                )
+            try:
+                profile = briefing.confirm(
+                    studio.root,
+                    target,
+                    original,
+                    data,
+                    logo.file.read() if logo else None,
+                )
+                studio.save(studio.data, profiles={**profiles, campaign: profile})
+            except Problem as exc:
+                raise HTTPException(400, str(exc)) from None
+            if pending:
+                studio.proposal = None
+            studio.error = ""
+            return {"saved": True}
+
     @app.post("/render", status_code=202)
     def render(
         campaign: str = Form(),
+        brief_id: str = Form("", max_length=32),
+        selection: str = Form("", max_length=100000),
+        original: bool = Form(False),
         use_ai: bool = Form(False),
         count: int = Form(1, ge=0, le=10),
         rights: bool = Form(),
@@ -835,6 +971,11 @@ def build(root):
             exclude=exclude,
         )
         try:
+            if studio.proposal and studio.proposal["campaign"] == campaign:
+                raise Problem(
+                    "Offenen Briefing-Import zuerst bestätigen oder verwerfen."
+                )
+            briefing.attach(job, studio.active(job), brief_id, selection, original)
             folder = studio.allocate(job)
         except Problem as exc:
             raise HTTPException(400, str(exc)) from None
