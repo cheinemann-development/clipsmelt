@@ -7,7 +7,8 @@ import re
 from dataclasses import dataclass
 from pathlib import Path
 
-from . import captions, ffmpeg as ff
+from . import captions
+from . import ffmpeg as ff
 from .reframe import Reframe
 
 OUT_W, OUT_H, FPS = 1080, 1920, 30
@@ -23,7 +24,22 @@ class RenderResult:
 
 
 def video_filter(rf: Reframe, src_w: int, src_h: int, subs: str | None) -> str:
-    if rf.mode == "crop":
+    if rf.mode == "speaker" and rf.segments:
+        side = min(src_w, src_h) // 2 * 2
+        # The unzoomed layer stays available for ambiguous shots and reactions.
+        intervals, offsets = [], []
+        for a, b, center in rf.segments:
+            on = f"gte(t,{a:.3f})*lt(t,{b:.3f})"
+            x = max(0, min(src_w - side, round(center * src_w - side / 2)))
+            intervals.append(on)
+            offsets.append(f"{x}*{on}")
+        chain = (f"[0:v]setpts=PTS-STARTPTS,split=3[bg][wide][close];"
+                 f"[bg]scale=270:480:force_original_aspect_ratio=increase,crop=270:480,"
+                 f"boxblur=12:3,scale={OUT_W}:{OUT_H},setsar=1[blur];"
+                 f"[wide]scale={OUT_W}:-2[full];[blur][full]overlay=0:(H-h)/2[scene];"
+                 f"[close]crop={side}:{side}:'{'+'.join(offsets)}':0,scale={OUT_W}:{OUT_W}[zoom];"
+                 f"[scene][zoom]overlay=0:(H-h)/2:enable='{'+'.join(intervals)}',setsar=1")
+    elif rf.mode == "crop":
         cw = int(src_h * 9 / 16) // 2 * 2
         x = int(min(max(rf.center_x * src_w - cw / 2, 0), src_w - cw))
         chain = f"[0:v]crop={cw}:{src_h}:{x}:0,scale={OUT_W}:{OUT_H}:flags=lanczos,setsar=1"
@@ -89,7 +105,8 @@ def render(src: Path, start: float, end: float, words: list[dict], out_dir: Path
                        accent=rules.get("caption_accent", "#FFD400"),
                        mask_profanity=rules.get("mask_profanity", True),
                        overlays=overlays, watermark=rules.get("watermark", ""),
-                       words_per_caption=int(rules.get("caption_words", 1)))
+                       words_per_caption=int(rules.get("caption_words", 1)),
+                       safe_layout=rules.get("safe_layout", False))
 
     measured: dict = {}
     af: list[str] = []
@@ -117,7 +134,7 @@ def _measure(cut: list[str], chain: str | None) -> dict:
     af = (chain + "," if chain else "") + \
         f"loudnorm=I={TARGET_LUFS}:TP={TARGET_TP}:LRA={TARGET_LRA}:print_format=json"
     proc = ff.ffmpeg(*cut, "-vn", "-af", af, "-f", "null", "-")
-    m = re.search(r"\{[^{}]*\"input_i\"[^{}]*\}", proc.stderr, re.S)
+    m = re.search(r"\{[^{}]*\"input_i\"[^{}]*\}", proc.stderr, re.DOTALL)
     return json.loads(m.group(0)) if m else {}
 
 

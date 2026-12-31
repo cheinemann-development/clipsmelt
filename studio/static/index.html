@@ -121,6 +121,8 @@
 <option value="small">small</option><option value="medium">medium</option><option value="large-v3-turbo">large-v3-turbo</option>
 </select></label>
 </div>
+<label class="check" v-if="profile==='speech'"><input type="checkbox" v-model="speakerZoom">Sprecherzoom bei Querformat</label>
+<small v-if="profile==='speech'&&speakerZoom">Der Ausschnitt folgt Gesichtern und Mundbewegungen. Bei unklarer Zuordnung bleibt das Gesamtbild.</small>
 <div class="rap" v-if="profile==='rap'">
 <strong>Rap / Musik</strong>
 <p>Der Sprachfilter für Pausen bleibt aus. Für die Erkennung wird der Bass im Mix abgesenkt. Das Video behält seinen Mix.</p>
@@ -131,20 +133,24 @@
 <label>{{cid==='local'?'Eigene Hashtags (optional)':'Pflichttext & Hashtags'}}<input :key="specKey" v-model="renderTags" name="tags" placeholder="@Marke #Kampagne" maxlength="400"></label>
 <label class="check"><input type="checkbox" v-model="cache">Whisper-Transkripte lokal zwischenspeichern und wiederverwenden</label>
 <small v-if="!cutError">{{useCuts?clock(audioLength)+' ausgewählt':'Automatische Auswahl aus der gesamten Aufnahme'}} · Eine Untertiteldatei überspringt Whisper.</small>
+<template v-if="cid!=='local'">
+<label class="check"><input type="checkbox" v-model="autoVoice">Werbehinweis mit Windows-Stimme einsprechen</label>
+<small>{{autoVoice?'Lokal auf Englisch oder Deutsch (bei automatischer Sprache Deutsch). Eine eigene WAV hat Vorrang.':'Eigene WAV wählen oder Werbehinweis im Originalton prüfen.'}}</small>
+</template>
 <details><summary>Untertitel & Ausschlüsse{{cid!=='local'?' · Werbehinweis':''}}</summary>
 <label>Untertitel statt Whisper<input name="sub" type="file" accept=".srt,.vtt"></label>
 <label v-if="cid!=='local'">Gesprochene Werbung am Anfang · WAV unter 10 s<input name="voice" type="file" accept=".wav"></label>
 <label>Begriffe ausschließen<input name="exclude" maxlength="500" placeholder="Durch Kommas trennen"></label>
 </details>
 <div class="ai-box">
-<label class="check"><input type="checkbox" name="use_ai" value="true" v-model="useAI"><strong>{{s.magnitude?'Magnitude':'Lokale KI'}} · Titel &amp; Einstieg erstellen</strong></label>
-<p v-if="useAI">Fünf Titel, Beschreibung, Hashtags und ein Einstieg im Bild für die ersten zwei Sekunden. Text und Briefing gehen an das lokale Modell.</p>
+<label class="check"><input type="checkbox" name="use_ai" value="true" v-model="useAI"><strong>{{s.magnitude?'Magnitude':'Lokale KI'}} · Untertitel prüfen und Einstieg erstellen</strong></label>
+<p v-if="useAI">Whisper-Schreibweisen mit dem Briefing abgleichen, fünf Titel, Beschreibung und Hashtags entwerfen und den Einstieg für zwei Sekunden einblenden. Die KI erhält nur Text. Eigene Untertiteldateien bleiben von der KI-Korrektur ausgenommen.</p>
 <p v-if="cid==='local'">Eigenes Video · ohne Werbekennzeichnung · privater Testupload</p>
 <p v-else>Kampagnenclip · mit Werbekennzeichnung im Bild und auf YouTube</p>
 </div>
 <label class="check"><input type="checkbox" required name="rights" value="true">Ich darf die Quelle beziehen, bearbeiten und {{cid==='local'?'für meinen Clip':'für diese Kampagne'}} verwenden.</label>
 <p class="storage">Videoordner · {{s.video_folder||s.default_folder}} <button type="button" class="link" @click="tab='Verbindungen'">Ändern</button></p>
-<p v-if="active">Vor dem Schnitt den gesprochenen Werbehinweis prüfen oder oben als WAV ergänzen.</p>
+<p v-if="active?.rules.hook">Bei ausbleibender KI-Antwort setzt das Studio einen lokalen Einstieg ein. Vor dem Upload prüfen.</p>
 <button class="primary wide" :disabled="busy||dirty||!!cutError||!spec&&isPodcast(campaign)">{{useCuts?(chosen.length===1?'1 Ausschnitt erstellen':chosen.length+' Ausschnitte erstellen'):count===1?'Vorschau erstellen':'Stapel erstellen'}} &nbsp; →</button>
 </form>
 <section class="panel"><div class="line"><h2>Vorschau</h2><small>1080 × 1920</small></div>
@@ -180,10 +186,21 @@
 <button :disabled="busy" @click="act('refresh')">Status prüfen</button>
 <button v-if="!manual&&!job.receipt&&job.requested==='public'" :disabled="busy||!left(job)" @click="submit(job.id)">Jetzt einreichen</button>
 </template>
-<button type="button" v-if="job.fingerprint" :disabled="busy" @click="saveVideo">Speichern unter …</button>
+<button type="button" v-if="job.fingerprint" :disabled="busy||changedHook" @click="saveVideo">Speichern unter …</button>
 <small v-if="saved">{{saved}}</small>
 <button v-if="!['rendering','uploading'].includes(job.phase)" class="link warn" :disabled="busy" @click="discard(false)">Clip lokal löschen</button>
 </div></div>
+<div class="ai-box" v-if="job.audit">
+<div class="line"><strong>MP4-Prüfung</strong><span class="badge">{{job.audit.errors.length?'Prüfung offen':'Technik geprüft'}}</span></div>
+<p v-if="job.audit.checks.length">{{job.audit.checks.join(' · ')}}</p>
+<p v-if="job.framing">{{job.framing}}</p>
+<p v-if="job.voice_source">{{job.voice_source}} {{job.voice_mixed?'· ab '+job.voice_offset+' s':''}}</p>
+<p v-if="job.hook_source">Einstieg · {{job.hook_source}}</p>
+<small>Bildstichproben und Tonmessung. Wortlaut, Zahlen und Verständlichkeit bitte in der Vorschau prüfen.</small>
+</div>
+<p v-if="job.correction_warning" class="warn">KI-Korrektur übersprungen · {{job.correction_warning}}</p>
+<details v-if="job.corrections?.length"><summary>KI-Korrekturen · {{job.corrections.length}}</summary>
+<p v-for="edit in job.corrections">{{edit}}</p></details>
 <details v-if="job.text"><summary>Transkript der Passage</summary><p>{{job.text}}</p></details>
 <template v-if="job.phase==='preview'&&!job.demo">
 <p v-if="legacy" class="warn">Diese ältere Vorschau enthält bereits Werbung im Bild. Bitte die Quelle noch einmal als eigenen Clip schneiden.</p>
@@ -233,7 +250,7 @@
 <small v-if="job.rules.audience||job.rules.engagement||job.rules.days">Nach Veröffentlichung · {{job.rules.audience}} {{job.rules.engagement?job.rules.engagement+' % Engagement · ':''}}{{job.rules.days?job.rules.days+' Tage online':''}}</small>
 <div :key="[draftTitle,draftDescription,job.fingerprint,job.copy_review?.text,vis].join('/')">
 <label class="check"><input type="checkbox" name="verified" required>Textprüfung gelesen. Quelle, Kontext, Zahlen, Untertitel, Einstieg und ggf. durchgehend lesbares Logo geprüft.</label>
-<label class="check"><input type="checkbox" name="spoken" required>{{job.voice_mixed?'WAV eingemischt.':'Ohne separate WAV.'}} Der Werbehinweis ist in den ersten 10 Sekunden hörbar.</label>
+<label class="check"><input type="checkbox" name="spoken" required>{{job.voice_mixed?'Werbespur eingemischt.':'Originalton.'}} Der Werbehinweis ist in den ersten 10 Sekunden hörbar.</label>
 </div></template></div>
 <button v-if="!s.channel" type="button" class="wide" @click="tab='Verbindungen'">YouTube verbinden →</button>
 <template v-else>

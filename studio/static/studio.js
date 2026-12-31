@@ -2,7 +2,7 @@ const { createApp } = Vue
 createApp({
   data: () => ({
     tabs:['Schnittplatz','Kampagnen','Titelanalyse','Verbindungen'],tab:'Schnittplatz',
-    cache:true, editor:null, timed:false, logo:null, tagInput:'', renderTags:'',
+    autoVoice:true,speakerZoom:true,cache:true, editor:null, timed:false, logo:null, tagInput:'', renderTags:'',
     edits:{}, storageInput:'', exporting:false, saved:'', autoMetrics:localStorage.getItem('autoMetrics')==='yes', count:1, resetKey:0, useAI:true, hook:'', profile:'speech',whisper:'auto',
     s:{jobs:[],campaigns:[],local:{id:'local',name:'Lokaler Schnitt'}},
     cid:'local', online:false, selected:'', file:'', vis:'private', pending:false, draftTitle:'', draftDescription:'',
@@ -26,7 +26,11 @@ createApp({
       return ''
     },
     manual(){return this.requiresManual(this.job)},
-    checks(){return this.s.checks?.[this.job?.id]||[]},
+    checks(){
+      const j=this.job
+      return [...new Set([...(this.s.checks?.[j?.id]||[]), ...(j?.audit?.errors||[]),
+        ...(j?.rules&&!j.audit_required?['Ältere Vorschau ohne MP4-Prüfung. Bitte neu schneiden.']:[])])]
+    },
     top(){return this.s.campaigns.find(c=>c.kind==='cpm'&&c.rate?.currency==='usd')},
     jobs(){return this.s.jobs.filter(j=>!j.removed)},
     draftKey(){return [this.job?.id,this.job?.phase,this.job?.revision].join('/')},
@@ -211,12 +215,14 @@ createApp({
       const edited=this.job?.phase==='preview'&&(this.draftTitle!==(this.job.title||'')||this.draftDescription!==(this.job.description||'')||this.changedHook)
       if(!confirm((edited?'Ungespeicherte Änderungen gehen verloren. ':'')+'Schnittplatz leeren und Eingaben zurücksetzen? Gespeicherte Clips und Verbindungen bleiben erhalten.'))return
       Object.assign(this,{cid:'local',selected:'blank',file:'',online:false,profile:'speech',whisper:'auto',
-        count:1,useAI:true,vis:'private',draftTitle:'',draftDescription:'',hook:'',error:'',resetKey:this.resetKey+1})
+        count:1,autoVoice:true,speakerZoom:true,useAI:true,vis:'private',draftTitle:'',draftDescription:'',hook:'',error:'',resetKey:this.resetKey+1})
     },
     render(event){
       if(this.dirty||this.cutError)return
       const form=new FormData(event.target)
       form.set('cache',String(this.cache))
+      form.set('auto_voice',String(this.cid!=='local'&&this.autoVoice))
+      form.set('speaker_zoom',String(this.profile==='speech'&&this.speakerZoom))
       if(this.active){
         form.set('brief_id',this.active.id)
         if(this.useCuts)form.set('selection',JSON.stringify(this.chosen))

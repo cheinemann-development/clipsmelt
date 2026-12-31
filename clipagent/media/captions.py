@@ -81,7 +81,7 @@ CAPTION_X, CAPTION_Y = 540, 1180
 def build(words: list[dict], clip_start: float, clip_end: float, path: Path, *,
           font: str = "Arial", size: int = 86, accent: str = "#FFD400", margin_v: int = 560,
           uppercase: bool = True, mask_profanity: bool = True, overlays: list[str] | None = None,
-          watermark: str = "", words_per_caption: int = 1) -> Path:
+          watermark: str = "", words_per_caption: int = 1, safe_layout: bool = False) -> Path:
     """Write an .ass file; times are relative to clip_start."""
     inside = [w for w in words if w["e"] > clip_start and w["s"] < clip_end]
     lines = [HEADER.format(font=font, size=size, margin_v=margin_v)]
@@ -104,7 +104,20 @@ def build(words: list[dict], clip_start: float, clip_end: float, path: Path, *,
             end = min(end, clip_end) - clip_start
             if end <= start:
                 continue
-            if len(tokens) == 1:   # one word at a time, always in the same place
+            if safe_layout:
+                # A stable baseline for one- and two-token captions. Leave the right rail clear.
+                joined = " ".join(tokens)
+                width = sum(1 if ch in "MW@%" else 0.38 if ch in " .,'!I" else 0.74 for ch in joined)
+                pixels = min(size, int(800 / max(1, width)))
+                text = "".join(
+                    (r"{\c" + (hl if i == k else "&H00FFFFFF&") + "}" + tok)
+                    + (" " if i + 1 < len(tokens) else "")
+                    for i, tok in enumerate(tokens)
+                )
+                style = r"{\an5\pos(505,1250)\fs" + str(pixels) + "}"
+                lines.append(f"Dialogue: 0,{ts(start)},{ts(end)},Cap,,0,0,0,,{style}{text}\n")
+                continue
+            elif len(tokens) == 1:   # one word at a time, always in the same place
                 text = f"{{\\pos({CAPTION_X},{CAPTION_Y})\\fscx112\\fscy112\\t(0,70,\\fscx100\\fscy100)}}{tokens[0]}"
                 lines.append(f"Dialogue: 0,{ts(start)},{ts(end)},Word,,0,0,0,,{text}\n")
                 continue

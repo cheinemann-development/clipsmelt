@@ -2,19 +2,19 @@
 
 import os
 import re
+import shutil
 import subprocess
 import sys
-import textwrap
 import uuid
 from bisect import bisect_right
 from contextlib import suppress
 
 import httpx
 
-from clipagent.media import captions, reframe, render, transcribe
 from clipagent.media import ffmpeg as ff
+from clipagent.media import reframe, render, transcribe
 
-from . import briefing, editorial, transcripts
+from . import briefing, disclosure, editorial, polish, speaker, transcripts
 from .accounts import Problem
 
 
@@ -36,18 +36,7 @@ def opening(folder, text):
     """Make every revision from the clean export. Never layer one hook on another."""
     if not text:
         return "clip.mp4"
-    if len(text) > 48 or any(ord(c) < 32 or c in "{}<>\\" for c in text):
-        raise Problem(
-            "Bitte einen kurzen, einzeiligen Einstieg ohne Sonderformatierung eingeben."
-        )
-    lines = textwrap.wrap(text, width=21, break_on_hyphens=False)
-    label = r"\N".join(captions.esc(line) for line in lines)
-    ass = captions.HEADER.format(font="Arial", size=86, margin_v=560)
-    ass += (
-        r"Dialogue: 2,0:00:00.00,0:00:02.00,Tag,,0,0,350,,{\fs64\bord7\c&H0067FFB4&}"
-        + label
-        + "\n"
-    )
+    ass = polish.hook_ass(text)
     (folder / "opening.ass").write_text(ass, encoding="utf-8")
     name = "opening-" + uuid.uuid4().hex + ".mp4"
     try:
@@ -441,7 +430,10 @@ def prepare(folder, job, progress, *, report=None, source_hash=None):
 def render_clip(source_folder, folder, job, info, transcript, winner, ranker):
     source = source_folder / "source.mp4"
     start, end = winner["start"], winner["end"]
-    rf = reframe.choose(source, start, end, info.width, info.height)
+    if job.get("speaker_zoom") and job.get("profile") != "rap":
+        rf = speaker.choose(source, start, end, info.width, info.height)
+    else:
+        rf = reframe.choose(source, start, end, info.width, info.height)
     label = "Werbung · #Ad" if job["language"] != "en" else "Ad · Paid promotion"
     sponsored = job["campaign"]["id"] != "local"
     prefix = (label + "\n" + job["tags"]).strip() if sponsored else ""
@@ -457,6 +449,7 @@ def render_clip(source_folder, folder, job, info, transcript, winner, ranker):
         {
             "required_on_screen_text": [label] if sponsored else [],
             "caption_words": 2,
+            "safe_layout": True,
             "caption_accent": "#B4FF67",
         },
         logo=source_folder / "campaign.png" if job.get("logo") else None,
@@ -464,19 +457,24 @@ def render_clip(source_folder, folder, job, info, transcript, winner, ranker):
     )
     # Optional creator-recorded voiceover. Attenuate source only during speech.
     voice = source_folder / "voice.wav"
+    offset = 0
     if sponsored and voice.exists():
         t = ff.probe(voice).duration
         if not 0.25 < t < min(out.duration, 10):
             raise Problem(
                 "Der gesprochene Werbehinweis muss kürzer als Clip und 10 Sekunden sein."
             )
+        if job.get("voice_source") == "Windows-Stimme":
+            offset = disclosure.placement(winner["words"], start, out.duration, t)
         ff.ffmpeg(
             "-i",
             str(out.path),
             "-i",
             str(voice),
             "-filter_complex",
-            f"[0:a]volume=0.10:enable='lt(t,{t})'[bed];[1:a]loudnorm=I=-15:TP=-2:LRA=8[vo];[bed][vo]amix=inputs=2:duration=first:normalize=0,alimiter=limit=0.95[a]",
+            f"[0:a]volume=0.22:enable='between(t,{offset},{offset + t})'[bed];"
+            f"[1:a]loudnorm=I=-15:TP=-2:LRA=8,aresample=48000,adelay={round(offset * 1000)}:all=1[vo];"
+            "[bed][vo]amix=inputs=2:duration=first:normalize=0,alimiter=limit=0.95[a]",
             "-map",
             "0:v",
             "-map",
@@ -492,6 +490,9 @@ def render_clip(source_folder, folder, job, info, transcript, winner, ranker):
             str(folder / "mix.mp4"),
         )
         (folder / "mix.mp4").replace(out.path)
+        if source_folder != folder:
+            # Keep each preview auditable after deleting another member of this batch.
+            shutil.copyfile(voice, folder / "voice.wav")
     result = ff.probe(out.path)
     if (
         (result.width, result.height) != (1080, 1920)
@@ -508,6 +509,9 @@ def render_clip(source_folder, folder, job, info, transcript, winner, ranker):
         "ranker": ranker,
         "cut": {k: winner[k] for k in ("label", "note") if k in winner},
         "rendered_logo": job.get("logo", ""),
+        "audit_required": True,
+        "framing": rf.reason if job.get("speaker_zoom") else "",
+        "voice_offset": offset,
         "voice_mixed": sponsored and voice.exists(),
         "title": re.sub("[<>]", "", winner["text"])[:86],
         "prefix": prefix,

@@ -432,7 +432,9 @@ def issues(job, active, title, description, probe=None):
         return [
             "Kampagnenprofil fehlt oder hat sich geändert. Briefing prüfen und neu schneiden."
         ]
-    errors = []
+    errors = list(job.get("audit", {}).get("errors", []))
+    if job.get("audit_required") and not job.get("audit"):
+        errors.append("MP4-Prüfung ausstehend.")
     if not r["low"] <= job.get("duration", 0) <= r["high"]:
         errors.append("Länge außerhalb des Briefings.")
     if probe and (

@@ -20,7 +20,7 @@ from fastapi.responses import FileResponse, JSONResponse
 from pydantic import BaseModel, Field
 
 from . import accounts as remote
-from . import briefing, editorial, media, transcripts
+from . import briefing, disclosure, editorial, media, polish, quality, transcripts
 from .accounts import Problem
 
 ORIGIN = "http://127.0.0.1:8765"
@@ -328,6 +328,7 @@ class Studio:
                     for field in (
                         "text",
                         "copy_review",
+                        "corrections",
                         "hook",
                         "ai_error",
                         "hook_error",
@@ -385,6 +386,12 @@ class Studio:
         if digest(base) != job["base_hash"]:
             raise Problem("Grundvideo geändert. Bitte neu schneiden.")
         name = media.opening(folder, text)
+        updates.setdefault("hook_source", "Manuell" if text else "")
+        if job.get("audit_required"):
+            self.progress("Gerenderte MP4 prüfen")
+            updates["audit"] = quality.audit(
+                folder / name, dict(job, hook=text), self.root
+            )
         self.save(
             job, hook=text, export=name, fingerprint=digest(folder / name), **updates
         )
@@ -400,7 +407,12 @@ class Studio:
         data = editorial.local(
             editorial.generate, job, self.history(), self.data.get("model", "")
         )
-        data.update(revision=uuid.uuid4().hex, ai_error="", hook_error="")
+        data.update(
+            revision=uuid.uuid4().hex,
+            ai_error="",
+            hook_error="",
+            hook_source="Lokale KI",
+        )
         try:
             self.change_hook(job, data["draft"]["hook"], **data)
         except Problem as exc:
@@ -432,6 +444,11 @@ class Studio:
                 report=self.report,
                 source_hash=source_hash,
             )
+            if job.get("auto_voice"):
+                self.progress("Lokalen Werbehinweis vorbereiten")
+            voice_meta = disclosure.prepare(source_folder, job)
+            template.update(voice_meta)
+            job.update(voice_meta)
             template.pop("cuts", None)
             job.pop("cuts", None)
             batch = [job]
@@ -448,10 +465,10 @@ class Studio:
                 self.data["jobs"][1:1] = batch[1:]
                 self.save(job)
             batch_meter = transcripts.Meter("Stapel", len(batch))
-            if len(batch) > 1:
-                self.report(batch_meter)
+            self.report(batch_meter if len(batch) > 1 else None)
             failures = 0
             ai_error = ""
+            correction_error = ""
             for index, (item, clip) in enumerate(zip(batch, clips, strict=True), 1):
                 batch_meter.advance(index - 1)
                 self.stage_prefix = (
@@ -460,6 +477,34 @@ class Studio:
                 self.progress("Hochformat und Untertitel rendern")
                 try:
                     folder = source_folder if item is job else self.allocate(item)
+                    if isinstance(clip, dict) and clip.get("words"):
+                        correct = (
+                            item.get("use_ai")
+                            and not item["demo"]
+                            and not (source_folder / "captions.srt").exists()
+                            and not ai_error
+                            and not correction_error
+                        )
+                        if correct:
+                            self.progress(
+                                "Lokale KI · Schreibweisen mit dem Briefing abgleichen"
+                            )
+                        clip, edits, warning = polish.prepare(
+                            clip, item, self.data.get("model", ""), correct
+                        )
+                        if warning and (
+                            "nicht erreichbar" in warning or "ohne Antwort" in warning
+                        ):
+                            correction_error = ai_error = warning
+                        item.update(
+                            corrections=edits,
+                            correction_warning=warning or correction_error,
+                        )
+                        self.progress(
+                            "Sprecherzoom und Untertitel rendern"
+                            if item.get("speaker_zoom")
+                            else "Hochformat und Untertitel rendern"
+                        )
                     meta = media.render_clip(
                         source_folder, folder, item, info, transcript, clip, ranker
                     )
@@ -482,10 +527,33 @@ class Studio:
                             self.generate(item)
                         except Problem as exc:
                             self.save(item, ai_error=str(exc))
-                            if "nicht erreichbar" in str(exc):
+                            if "nicht erreichbar" in str(exc) or "ohne Antwort" in str(
+                                exc
+                            ):
                                 ai_error = str(exc)
                     else:
                         self.save(item, ai_error=ai_error)
+                if (
+                    item.get("auto_hook")
+                    and item.get("rules", {}).get("hook")
+                    and not item.get("hook")
+                ):
+                    try:
+                        self.change_hook(
+                            item,
+                            polish.fallback(item),
+                            hook_source="Lokaler Ersatz · vor Freigabe prüfen",
+                            copy_review=None,
+                        )
+                    except Problem as exc:
+                        self.save(item, hook_error=str(exc))
+                if item.get("audit_required") and not item.get("audit"):
+                    self.progress("Gerenderte MP4 prüfen")
+                    self.save(
+                        item,
+                        audit=quality.audit(self.video_path(item), item, self.root),
+                    )
+                batch_meter.advance(index)
             if failures:
                 raise Problem(
                     job["error"]
@@ -645,6 +713,14 @@ class Studio:
             raise Problem("Dieses Briefing erfordert eine manuelle Einreichung.")
         if self.proposal and self.proposal["campaign"] == job["campaign"]["id"]:
             raise Problem("Offenen Briefing-Import zuerst bestätigen oder verwerfen.")
+        if job.get("audit_required"):
+            self.progress("Upload-Datei prüfen")
+            audit = quality.audit(path, job, self.root)
+            self.save(job, audit=audit)
+            if audit["errors"]:
+                raise Problem(" ".join(audit["errors"]))
+        elif active:
+            raise Problem("Vorschau ohne MP4-Prüfung. Bitte neu schneiden.")
         errors = briefing.issues(
             job,
             active,
@@ -966,6 +1042,8 @@ def build(root):
         selection: str = Form("", max_length=100000),
         original: bool = Form(False),
         use_ai: bool = Form(False),
+        auto_voice: bool = Form(True),
+        speaker_zoom: bool = Form(True),
         cache: bool = Form(True),
         count: int = Form(1, ge=0, le=10),
         rights: bool = Form(),
@@ -1012,6 +1090,9 @@ def build(root):
             whisper=None if whisper == "auto" else whisper,
             rights=True,
             use_ai=use_ai,
+            auto_voice=auto_voice and target["id"] != "local" and not voice,
+            auto_hook=True,
+            speaker_zoom=speaker_zoom and profile == "speech",
             cache=cache,
             count=count,
             source_id=source_id,
