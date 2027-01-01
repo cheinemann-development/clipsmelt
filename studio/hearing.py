@@ -294,19 +294,24 @@ LOST = {
 }
 
 
-def _joined(word, token, pieces):
-    """Whether `word` is `token` written together with other words of `pieces`."""
+def _joined(word, row, at):
+    """Whether `word` is the spoken word `row[at]` written together with its neighbours.
 
-    def walk(rest, used):
+    The neighbours keep their spoken order. A caption may leave one of them out and
+    may hold a filler the recogniser dropped, nothing else.
+    """
+
+    def walk(rest, index, used):
         if not rest:
             return used
         return any(
-            rest.startswith(p) and walk(rest[len(p) :], used or p == token)
-            for p in pieces | {token}
-            if p
-        )
+            rest.startswith(row[j])
+            and walk(rest[len(row[j]) :], j + 1, used or j == at)
+            for j in range(index, len(row))
+            if row[j]
+        ) or any(rest.startswith(p) and walk(rest[len(p) :], index, used) for p in LOST)
 
-    return len(word) <= 40 and walk(word, False)
+    return len(word) <= 40 and walk(word, 0, False)
 
 
 def alike(a, b):
@@ -358,9 +363,10 @@ def compare(spoken, lines, words=None, ignore=()):
         # a filler: „not“ inside „another“ shows nothing.
         if tok["t"][0].isdigit():
             return False
-        around = {t["t"] for t in said[max(0, k - 4) : k + 5]}
+        first = max(0, k - 4)
+        row = [t["t"] for t in said[first : k + 5]]
         return any(
-            word not in around and _joined(word, tok["t"], around | LOST)
+            word not in row and _joined(word, row, k - first)
             for word in {ocr.fold(x) for x in near.split()}
         )
 

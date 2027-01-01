@@ -1008,6 +1008,10 @@ def test_final_check_counts_only_the_conversation(tmp_path, monkeypatch):
         ("Over $10K a month per person?", "We spend over ten thousand, over $10,000 a month per person.", []),
         ("10K pro Monat pro Person", "Das sind 10K pro Monat für die Firma. Und 10K pro Jahr pro Person.", ["mixed"]),
         ("Over $2K a month?", "We spend over $1,000 a month and under $2,000 a year.", ["wrong_limit", "wrong_period"]),
+        # Another currency than the one that is said. Without a spoken currency the amount decides.
+        ("Over $2K a month?", "We spend over €2,000 a month.", ["wrong_currency"]),
+        ("Over $2K a month?", "We spend over 2,000 euros a month.", ["wrong_currency"]),
+        ("Over $2K a month?", "We spend over two thousand a month.", []),
     ],
 )  # fmt: skip
 def test_opening_needs_amount_limit_period_and_reference(hook, spoken, reasons):
@@ -1089,6 +1093,16 @@ def test_sound_against_captions():
     assert (
         hearing.compare(denied, [(1.0, 3.4, "WEARE NOT SELLING ANOTHERCOMPANY")]) == []
     )
+    # Neither do its spoken neighbours in another order: a + not + her is not „another“.
+    denied = said("not a word to her")
+    found = hearing.compare(denied, [(1.0, 3.0, "ANOTHER WORD TO HER")])
+    assert "not" in " ".join(i["text"] for i in found)
+    # A caption may drop a small spoken word or hold a filler the recogniser lost.
+    found = hearing.compare(said("like we are split across"), [(1.0, 3.0, "LIKE WESPLIT ACROSS")])  # fmt: skip
+    assert [(i["kind"], i["text"]) for i in found if i["kind"] != "sync"] == [
+        ("wording", "are")
+    ]
+    assert hearing.compare(said("how much do you"), [(1.0, 2.6, "SOHOW MUCH DO YOU")]) == []  # fmt: skip
     # Nothing audible, nothing invented: silence gives no finding and no word.
     assert hearing.compare(shown, lines(shown)) == []
     assert by["Wow!"]["w"] not in " ".join(
@@ -1360,3 +1374,7 @@ def test_acceptance_rules_on_measured_values(tmp_path, monkeypatch):
     assert found == [[0.0, 2.0]] and row["new_ms"] == [3200, 4500]
     row = acceptance.judge(case, check, [{"kind": "clean_start"}], data, True)
     assert row["new_ms"] == [0, 2000] and len(found) == 1
+    # A passage over the whole of a short old export is the whole new export.
+    brief = dict(data, video=dict(video, duration=2.0))
+    row = acceptance.judge(case, check, [{"kind": "whole"}], brief, True)
+    assert row["new_ms"] == [0, 40000] and len(found) == 1

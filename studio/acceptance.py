@@ -704,7 +704,21 @@ def asset(c, rule):
         prepared = quality.briefing.normalize_logo(Path(c.logo).read_bytes())
     except (OSError, Problem) as exc:
         return BLOCKED, f"Logo-Datei nicht verwendbar: {exc}", {}
-    logo = cv2.imdecode(np.frombuffer(prepared, dtype=np.uint8), cv2.IMREAD_UNCHANGED)
+    logos = [
+        cv2.imdecode(np.frombuffer(prepared, dtype=np.uint8), cv2.IMREAD_UNCHANGED)
+    ]
+    # A file the studio already prepared is compared as it is as well: preparing it a
+    # second time can trim a faint edge and change its size by a pixel.
+    given = cv2.imread(str(c.logo), cv2.IMREAD_UNCHANGED)
+    if (
+        given is not None
+        and given.ndim == 3
+        and given.shape[2] == 4
+        and given.shape[0] <= 114
+        and given.shape[1] <= 510
+        and given.shape != logos[0].shape
+    ):
+        logos.append(given)
     video, hits, taken = cv2.VideoCapture(str(c.path)), 0, 0
     try:
         total = int(video.get(cv2.CAP_PROP_FRAME_COUNT))
@@ -715,6 +729,7 @@ def asset(c, rule):
                 taken += 1
                 hits += any(
                     quality.logo_present(frame, logo, position)
+                    for logo in logos
                     for position in quality.briefing.POSITIONS
                 )
     finally:
@@ -835,15 +850,11 @@ def judge(case, check, rules, old=None, mapped=False):
         # Times of the catalogue belong to the old export. From its start they hold for
         # any export, every other passage is found again by what is said there.
         kinds = {rule["kind"] for rule in rules or []}
-        if (window[0] == 0 and kinds <= OPENING) or (
-            old and window[1] - window[0] >= 0.8 * old["video"]["duration"]
-        ):
-            new = (
-                0.0,
-                length
-                if window[1] - window[0] > 0.5 * length
-                else min(window[1], length),
-            )
+        if old and window[1] - window[0] >= 0.8 * old["video"]["duration"]:
+            # A passage over the whole old export is the whole new one, however long.
+            new = (0.0, length)
+        elif window[0] == 0 and kinds <= OPENING:
+            new = (0.0, min(window[1], length))
         else:
             new = locate(old, case.data, window) if old else None
     row = {

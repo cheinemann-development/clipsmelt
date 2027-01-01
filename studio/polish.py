@@ -317,6 +317,7 @@ REASONS = {
     "reference": "Bezugsgröße fehlt",
     "wrong_reference": "Bezugsgröße passt nicht zum Gesagten",
     "mixed": "Zeitraum, Bezug und Einschränkung stammen aus verschiedenen Aussagen",
+    "wrong_currency": "Währung passt nicht zum Gesagten",
 }
 
 
@@ -379,6 +380,18 @@ def _about(m):
     )
 
 
+def _sign(money):
+    return (
+        ""
+        if not money
+        else "€"
+        if money.startswith(("€", "euro"))
+        else "£"
+        if money.startswith(("£", "pound"))
+        else "$"
+    )
+
+
 def _same(value, found):
     return [m for m in found if abs(m["value"] - value) <= 1e-6 * max(1, abs(value))]
 
@@ -396,6 +409,17 @@ def hook_check(hook, spoken):
         same = _same(item["value"], said)
         if item["raw"] in done or not same:
             continue
+        # A currency only contradicts where both name one: „four million“ may be dollars.
+        paid = [
+            m
+            for m in same
+            if not item["money"]
+            or not m["money"]
+            or _sign(item["money"]) == _sign(m["money"])
+        ]
+        if not paid:
+            found.append({"raw": item["raw"], "reason": "wrong_currency"})
+        same = paid or same
         want = _about(item)
         if not any(want <= _about(m) for m in same):
             wrong = [
@@ -435,16 +459,7 @@ def amount_hook(text):
     size = (
         f"{value / 1e9:g}B" if value >= 1e9 else f"{value / 1e6:g}M" if value >= 1e6 else f"{value / 1e3:g}K"
     )  # fmt: skip
-    money = best["money"]
-    sign = (
-        ""
-        if not money
-        else "€"
-        if money.startswith(("€", "euro"))
-        else "£"
-        if money.startswith(("£", "pound"))
-        else "$"
-    )
+    sign = _sign(best["money"])
     words = {"month": ("a month", "im Monat"), "year": ("a year", "im Jahr"), "week": ("a week", "pro Woche"), "day": ("a day", "pro Tag"),
              "person": ("per person", "pro Person"), "user": ("per user", "pro Nutzer")}  # fmt: skip
     rest = [sorted(best["periods"])[0], *sorted(best["references"])[:1]]
