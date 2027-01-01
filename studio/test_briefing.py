@@ -217,6 +217,11 @@ def test_watermark_and_preflight(tmp_path, monkeypatch):
     with pytest.raises(Problem, match="Textprüfung"):
         s.publish(j, a.model_copy(update={"title": "New"}))
     a.title = "New"
+    # Unsure observations need a person, they cannot be skipped silently.
+    with pytest.raises(Problem, match="Satz endet"):
+        s.publish(j, a)
+    for item in j["findings"]:
+        s.quick("seen", j["id"], {"finding": item["id"]})
     for changed in [
         {"verified": False},
         {"spoken": False},

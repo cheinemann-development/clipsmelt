@@ -1,20 +1,52 @@
 const { createApp } = Vue
 createApp({
   data: () => ({
-    tabs:['Schnittplatz','Kampagnen','Titelanalyse','Verbindungen'],tab:'Schnittplatz',
+    tabs:['Übersicht','Kampagnen','Schnittplatz','Prüfbereich','Veröffentlichungen','Auswertung','Verbindungen'],tab:'Übersicht',
+    lanes:{production:'Produktion',publication:'Veröffentlichung',submission:'Einreichung',payment:'Vergütung'},
+    modes:{guided:'Begleitet',batch:'Stapelbetrieb',rule:'Regelbetrieb'},
+    proofLabels:{ok:'Erfüllt',open:'Offen',due:'Fällig',later:'Später',fail:'Nicht erfüllt'},
+    taskLabels:{unpause:'Fortsetzen',reconcile:'Abgleichen',resume:'Fortsetzen',submit:'Einreichen'},
+    briefLine:0, termInput:'', aud:{languages:[],countries:''}, caption:null, captionSaved:'', shots:[], cutChoice:[], version:'', playhead:0,
+    when:'', gap:60, picked:[], period:'all', lastTouch:0,
     autoVoice:true,speakerZoom:true,cache:true, editor:null, timed:false, logo:null, tagInput:'', renderTags:'',
     edits:{}, storageInput:'', exporting:false, saved:'', autoMetrics:localStorage.getItem('autoMetrics')==='yes', count:1, resetKey:0, useAI:true, hook:'', profile:'speech',whisper:'auto',
     s:{jobs:[],campaigns:[],local:{id:'local',name:'Lokaler Schnitt'}},
     cid:'local', online:false, selected:'', file:'', vis:'private', pending:false, draftTitle:'', draftDescription:'',
-    error:'', phases:{preview:'Vorschau',failed:'Fehler',rendering:'In Arbeit',uploading:'Upload',
+    error:'', phases:{preview:'Vorschau',waiting:'Wartet',failed:'Fehler',rendering:'In Arbeit',uploading:'Upload',
     uploaded:'Hochgeladen',submitted:'Eingereicht',uncertain:'Status unklar'}
   }),
   computed:{
     active(){return this.s.profiles?.[this.cid]},
+    ruleRows(){return this.s.rule_tables?.[this.proposal?'proposal':this.cid]?.rows||[]},
+    unclear(){return this.s.rule_tables?.[this.proposal?'proposal':this.cid]?.unclear||[]},
+    queue(){return this.jobs.filter(j=>['waiting','rendering','uploading'].includes(j.phase)).reverse()},
+    planned(){return this.jobs.filter(j=>j.phase==='preview'&&j.release?.status==='planned').sort((a,b)=>a.release.at-b.release.at)},
+    readyCount(){return this.jobs.filter(j=>j.phase==='preview'&&!j.demo&&!j.release&&!this.openPoints(j).length).length},
+    counts(){
+      const waiting=this.jobs.filter(j=>j.phase==='preview'&&!j.demo&&!j.release).length
+      return {'Übersicht':(this.s.tasks||[]).filter(t=>t.level<2).length,'Prüfbereich':waiting}
+    },
+    lastSource(){return this.jobs.find(j=>j.wanted!==undefined&&!j.demo)},
+    releases(){return this.s.jobs.filter(j=>j.video||j.phase==='uncertain'||j.release)},
+    releasable(){
+      return this.jobs.filter(j=>j.phase==='preview'&&!j.demo&&!j.release&&j.base_hash&&
+        !(this.vis==='public'?this.s.blockers?.[j.id]||[]:this.privateBlockers(j)).length&&(!j.rules||this.reviewOf(j)))
+    },
+    publicBlockers(){return (this.s.blockers?.[this.job?.id]||[]).filter(b=>!this.privateBlockers(this.job).includes(b))},
+    figures(){return this.s.figures?.[this.period]},
+    results(){
+      const since=this.period==='all'?0:this.s.now-Number(this.period)*86400
+      return this.s.jobs.filter(j=>j.video&&j.requested==='public'&&j.sent>=since)
+    },
+    videoUrl(){return '/video/'+this.job.id+'?v='+(this.version==='variant'?this.job.variant?.file+'&version=variant':this.job.fingerprint)},
+    editKey(){return [this.job?.id,this.job?.base_hash].join('/')},
+    captionChanged(){return !!this.caption&&JSON.stringify(this.caption)!==this.captionSaved},
+    cutsChanged(){return [...this.cutChoice].sort().join()!==(this.job?.suggestions||[]).filter(c=>c.applied).map(c=>c.id).sort().join()},
+    textChanged(){return this.job&&(this.draftTitle!==(this.job.title||'')||this.draftDescription!==(this.job.description||''))},
     proposal(){return this.s.proposal?.campaign===this.cid?this.s.proposal:null},
     spec(){return this.proposal||this.active},
     specKey(){return this.cid+'/'+(this.spec?.id||'')},
-    dirty(){return !!this.editor&&(!!this.proposal||!!this.logo||JSON.stringify(this.editor.rules)!==JSON.stringify(this.active?.rules)||this.editor.offset!==this.active?.offset)},
+    dirty(){return !!this.editor&&(!!this.proposal||!!this.logo||JSON.stringify(this.editor.rules)!==JSON.stringify(this.normal(this.active?.rules))||JSON.stringify(this.editor.checked)!==JSON.stringify(this.active?.checked||[])||this.editor.offset!==this.active?.offset)},
     chosen(){return this.editor?.ranges.filter(r=>r.selected)||[]},
     useCuts(){return this.timed&&this.chosen.length>0},
     audioLength(){return this.chosen.reduce((sum,c)=>sum+this.lengthOf(c),0)},
@@ -28,6 +60,7 @@ createApp({
     manual(){return this.requiresManual(this.job)},
     checks(){
       const j=this.job
+      if(!j)return []
       return [...new Set([...(this.s.checks?.[j?.id]||[]), ...(j?.audit?.errors||[]),
         ...(j?.rules&&!j.audit_required?['Ältere Vorschau ohne MP4-Prüfung. Bitte neu schneiden.']:[])])]
     },
@@ -58,12 +91,25 @@ createApp({
     specKey:{immediate:true,handler(){
       const spec=this.spec
       this.logo=null
-      this.editor=spec?JSON.parse(JSON.stringify({rules:spec.rules,ranges:spec.ranges,offset:spec.offset})):null
+      this.editor=spec?JSON.parse(JSON.stringify({rules:this.normal(spec.rules),ranges:spec.ranges,offset:spec.offset,checked:spec.checked||[]})):null
+      this.briefLine=0
+      this.termInput=this.editor?.rules.terms.join(', ')||''
       this.tagInput=spec?.rules.tags.join(' ')||''
       this.renderTags=this.active?.rules.tags.join(' ')||''
       this.timed=!!spec?.ranges.length
       if(spec?.rules.file_only||this.isPodcast(this.campaign))this.online=false
     }},
+    's.audience':{deep:true,handler(a){
+      this.aud={languages:[...(a?.languages||[])],countries:Object.entries(a?.countries||{}).slice(0,12).map(([c,v])=>c+' '+v).join(', ')}
+    }},
+    editKey:{immediate:true,handler(){
+      this.caption=null
+      this.version=''
+      this.shots=JSON.parse(JSON.stringify(this.job?.shots||[]))
+      this.cutChoice=(this.job?.suggestions||[]).filter(c=>c.applied).map(c=>c.id)
+    }},
+    'job.variant'(v){this.version=v?'variant':''},
+    releasable(list){this.picked=this.picked.filter(id=>list.some(j=>j.id===id))},
     hookKey(){this.saved='';this.hook=this.job?.hook||''},
     draftKey(key,previous){
       if(this.selected==='blank')delete this.edits[previous]
@@ -72,11 +118,133 @@ createApp({
       this.draftTitle=this.edits[key]?.title??this.job?.title??''
       this.draftDescription=this.edits[key]?.description??this.job?.description??''
     },
-    tab(){this.vis='private'},
+    tab(){this.vis='private';this.when='';this.picked=[];this.touch()},
     online(){this.file=''}
   },
   methods:{
-    requiresManual(job){
+    normal(rules){
+      if(!rules)return rules
+      return {...rules,terms:rules.terms||[],countries:rules.countries||[],share:rules.share||0,likes:!!rules.likes,
+        platforms:rules.platforms||[],external_approval:!!rules.external_approval,deadline:rules.deadline||''}
+    },
+    openPoints(j){return (j.findings||[]).filter(f=>f.level==='block'||!j.seen?.[f.id])},
+    privateBlockers(j){return [...(this.s.checks?.[j.id]||[]),...this.openPoints(j).map(f=>f.title)]},
+    reviewOf(j){const r=j.copy_review;return !!r?.text&&r.title===j.title&&r.description===j.description&&r.hook===(j.hook||'')},
+    campaignOf(id){return this.s.campaigns.find(c=>c.id===id)||{name:id}},
+    policyOf(id){return this.s.policies?.[id]||{mode:'guided'}},
+    outdatedClips(id){const p=this.s.profiles?.[id];return p?this.jobs.filter(j=>j.campaign.id===id&&j.phase==='preview'&&j.rules&&j.brief_id!==p.version).length:0},
+    num(n){return (n||0).toLocaleString('de-DE',{maximumFractionDigits:1})},
+    round(n){return Math.round(n*10)/10},
+    sums(o){return Object.entries(o||{}).map(([c,v])=>this.amount(v,c)).join(' + ')||'–'},
+    stampOf(t){return this.clock(Math.floor(t))+','+Math.floor(t*10%10)},
+    touch(){this.lastTouch=Date.now()},
+    // Scene and clip differ by removed passages and the optional still opening.
+    gone(){return (this.job?.suggestions||[]).filter(c=>c.applied).sort((a,b)=>a.start-b.start)},
+    clipTime(t){return this.gone().reduce((x,c)=>x-Math.max(0,Math.min(t,c.end)-c.start),t)+(this.job?.lead||0)},
+    sceneTime(t){
+      let x=Math.max(0,t-(this.job?.lead||0))
+      for(const c of this.gone())if(x>=c.start)x+=c.end-c.start
+      return x
+    },
+    seek(t,play=false){
+      this.touch()
+      const video=this.$refs.player
+      if(!video)return
+      video.currentTime=Math.max(0,t)
+      if(play)video.play()
+    },
+    async quick(action,id='',data={}){
+      this.error=''
+      try{
+        const r=await fetch('/quick',{method:'POST',headers:{'X-Studio':this.s.token,'Content-Type':'application/json'},body:JSON.stringify({action,id,data})})
+        if(!r.ok){const d=(await r.json()).detail;this.error=typeof d==='string'?d:'Bitte alle Eingaben prüfen.';return false}
+        await this.poll()
+        return true
+      }catch{this.error='Studio nicht erreichbar.';return false}
+    },
+    edit(action,data){this.releaseVideo();return this.act(action,{fingerprint:this.job.fingerprint,data})},
+    async loadCaptions(){
+      const id=this.job.id
+      const r=await fetch('/edit/'+id)
+      if(!r.ok){this.error=(await r.json()).detail;return}
+      const data=await r.json()
+      if(this.job?.id!==id)return
+      this.caption=data.words.map(w=>({w:w.w,s:w.s,e:w.e}))
+      this.captionSaved=JSON.stringify(this.caption)
+    },
+    async addWord(from,to){
+      if(!this.caption)await this.loadCaptions()
+      if(!this.caption)return
+      let s=this.sceneTime(from),e=this.sceneTime(to)
+      const next=this.caption.find(w=>w.s>=s-0.001),hit=this.caption.find(w=>w.s<s&&w.e>s)
+      if(hit)s=hit.e
+      const limit=next?next.s:this.job.scene
+      e=Math.min(e,limit)
+      if(e-s<0.1)e=Math.min(s+0.3,limit)
+      if(e-s<0.05){this.error='An dieser Stelle steht bereits ein Untertitel. Das vorhandene Wort ergänzen.';return}
+      const word={w:'',s:Math.round(s*1000)/1000,e:Math.round(e*1000)/1000}
+      this.caption.push(word)
+      this.caption.sort((a,b)=>a.s-b.s)
+      this.$nextTick(()=>document.querySelectorAll('.word input')[this.caption.findIndex(w=>w.s===word.s&&!w.w)]?.focus())
+    },
+    compare(ids){
+      const applied=this.job.suggestions.filter(c=>c.applied).map(c=>c.id)
+      this.cutChoice=[...new Set([...applied,...ids])]
+      this.edit('variant',{cuts:this.cutChoice})
+    },
+    open(id){this.selected=id;this.tab='Prüfbereich'},
+    openTask(t){if(t.campaign)this.cid=t.campaign;if(t.job&&t.tab==='Prüfbereich')this.selected=t.job;this.tab=t.tab},
+    doTask(t){
+      if(t.action==='unpause')return this.quick('pause','',{on:false})
+      if(t.action==='submit')return this.submit(t.job)
+      this.act(t.action,{job:t.job})
+    },
+    clarify(text){const note=prompt('Was wurde geklärt, mit wem und wann?');if(note?.trim())this.quick('clarify',this.cid,{text,note})},
+    saveAudience(){
+      const countries={}
+      for(const part of this.aud.countries.split(/[,;\n]+/).map(p=>p.trim()).filter(Boolean)){
+        const m=part.match(/^([a-z]{2})\s*:?\s*([\d.]+)\s*%?$/i)
+        if(!m){this.error='Länder wie „DE 62, US 4.5“ eintragen.';return}
+        countries[m[1].toUpperCase()]=Number(m[2])
+      }
+      this.quick('audience','',{languages:this.aud.languages,countries})
+    },
+    savePolicy(id,event){
+      const f=new FormData(event.target),data={mode:f.get('mode'),channel:this.s.channel?.id||''}
+      if(data.mode==='rule'){
+        for(const k of ['daily','gap','start_hour','end_hour','count'])data[k]=Number(f.get(k))
+        Object.assign(data,{folder:f.get('folder'),exceptions:f.get('exceptions'),visibility:f.get('visibility'),submit:f.has('submit'),confirmed:f.has('confirmed')})
+      }
+      this.quick('policy',id,data)
+    },
+    proof(id,key,event){
+      const f=new FormData(event.target)
+      this.quick('proof',id,{key,note:f.get('note'),...(f.get('value')?{value:Number(f.get('value'))}:{})})
+    },
+    decide(id,event){const f=new FormData(event.target);this.quick('decision',id,{state:f.get('state'),reason:f.get('reason')})},
+    pay(id,event){
+      const f=new FormData(event.target)
+      this.quick('payment',id,{state:f.get('state'),amount:Math.round(Number(f.get('amount'))*100),currency:f.get('currency').toLowerCase(),note:f.get('note')})
+    },
+    async addCost(event){
+      const f=new FormData(event.target)
+      if(await this.quick('cost','',{amount:Math.round(Number(f.get('amount'))*100),campaign:f.get('campaign'),note:f.get('note')}))event.target.reset()
+    },
+    incident(id){if(confirm('Diesen Vorfall im Verlauf und in der Auswertung festhalten?'))this.quick('incident',id,{text:'Unbeabsichtigte oder doppelte Veröffentlichung'})},
+    unlock(id){if(confirm('Hast du in YouTube Studio geprüft, dass dieses Video nicht vorhanden ist? Danach ist ein neuer Upload möglich.'))this.act('confirm_absent',{job:id,approved:true})},
+    saveText(){return this.quick('text',this.job.id,{title:this.draftTitle,description:this.draftDescription})},
+    startTime(){return this.when?new Date(this.when).getTime()/1000:null},
+    approveBatch(event){
+      const f=new FormData(event.target),names=this.releasable.filter(j=>this.picked.includes(j.id)).map(j=>'• '+j.title).join('\n')
+      if(!confirm((this.vis==='public'?'Öffentlich':'Privat')+' auf '+this.s.channel.name+' freigeben:\n\n'+names))return
+      this.act('approve',{approved:true,data:{ids:this.releasable.filter(j=>this.picked.includes(j.id)).map(j=>j.id),channel:this.s.channel.id,visibility:this.vis,
+        submit:f.has('submit'),verified:f.has('verified'),spoken:f.has('verified'),start:this.startTime(),gap:this.gap}})
+    },
+    workTime(){
+      // Count only visible, recently used review time as manual work.
+      const playing=this.$refs.player&&!this.$refs.player.paused
+      if(this.tab==='Prüfbereich'&&this.job&&!this.job.demo&&document.visibilityState==='visible'&&(playing||Date.now()-this.lastTouch<60000))this.quick('effort',this.job.id,{seconds:15})
+    },    requiresManual(job){
       const c=job?.campaign
       return !!job?.rules?.manual||!!this.s.profiles?.[c?.id]?.rules.manual||this.isPodcast(c)
     },
@@ -98,7 +266,7 @@ createApp({
     },
     overlap(row){return this.chosen.some(r=>r!==row&&this.seconds(row.start)<this.seconds(r.end)&&this.seconds(r.start)<this.seconds(row.end))},
     chooseCuts(){
-      this.editor.ranges.forEach(r=>r.selected=false)
+      this.editor.ranges.forEach(r=>{r.selected=false})
       for(const row of this.editor.ranges){
         if(this.chosen.length>=10)break
         row.selected=this.validCut(row)&&!this.overlap(row)
@@ -140,7 +308,7 @@ createApp({
     stamp(t){return new Date(t*1000).toLocaleString('de-DE',{dateStyle:'short',timeStyle:'short'})},
     left(j){return Math.max(0,Math.ceil((j.sent+1800-this.s.now)/60))},
     amount(v,c){return c==='usd'?new Intl.NumberFormat('de-DE',{style:'currency',currency:'USD'}).format(v/100):v+' '+c+' (kleinste Einheit)'},
-    rate(c){return c.rate?this.amount(c.rate.value,c.rate.currency)+(c.kind==='cpm'?' / 1.000':' / Post'):(c.kind||'')},
+    rate(c){return c.country_rates?'Vergütung nach Land':c.rate?this.amount(c.rate.value,c.rate.currency)+(c.kind==='cpm'?' / 1.000':' / Post'):(c.kind||'')},
     totals(k){return this.s.totals?(Object.entries(this.s.totals).map(([c,v])=>this.amount(v[k],c)).join(' + ')||'0'):'–'},
     measure(){
       if(this.busy||!this.autoMetrics||this.error||this.s.error||!this.s.channel)return
@@ -163,8 +331,9 @@ createApp({
       }catch{this.error='Studio nicht erreichbar.'}
       finally{this.fetching=false}
     },
-    async send(route,body){
-      if(this.busy)return
+    async send(route,body,queue=false){
+      // A new cut may join the work list while another order is running.
+      if(queue?this.pending||!this.s.token:this.busy)return
       this.pending=true
       this.error=''
       try{
@@ -228,7 +397,7 @@ createApp({
         if(this.useCuts)form.set('selection',JSON.stringify(this.chosen))
       }
       for(const field of ['source','voice','sub','vocals'])if(!form.get(field)?.size)form.delete(field)
-      this.send('render',form)
+      this.send('render',form,true)
     },
     generate(){
       if((this.job.draft||this.draftTitle!==this.job.title||this.draftDescription!==this.job.description||this.changedHook||this.job.hook)&&!confirm('Titel, Beschreibung und Einstieg durch neue Vorschläge ersetzen?'))return
@@ -253,14 +422,21 @@ createApp({
       }
     },
     submit(id){if(confirm('Diesen Short jetzt bei Content Rewards einreichen?'))this.act('submit',{approved:true,job:id})},
-    upload(event){
+    async upload(event){
       if(this.changedHook||this.missingPrefix||this.legacy||!this.s.channel||!this.draftTitle.trim())return
       const data=new FormData(event.target)
       const submit=data.has('submit')
-      if(!confirm((this.vis==='public'?'Öffentlich':'Privat')+' auf '+this.s.channel.name+' hochladen'+(submit?' und bei Content Rewards einreichen':'')+'?'))return
+      const planned=this.startTime()
+      if(!confirm((this.vis==='public'?'Öffentlich':'Privat')+' auf '+this.s.channel.name+(planned?' am '+this.stamp(planned):'')+' hochladen'+(submit?' und bei Content Rewards einreichen':'')+'?'))return
+      if(planned){
+        const id=this.job.id
+        if(this.textChanged&&!await this.saveText())return
+        return this.act('approve',{job:id,approved:true,data:{ids:[id],channel:this.s.channel.id,visibility:this.vis,submit,synthetic:data.has('synthetic'),
+          verified:data.has('verified'),spoken:data.has('spoken'),start:planned}})
+      }
       this.act('upload',{approved:true,verified:data.has('verified'),spoken:data.has('spoken'),title:data.get('title'),description:data.get('description'),submit,
         channel:this.s.channel.id,visibility:this.vis,synthetic:data.has('synthetic'),fingerprint:this.job.fingerprint})
     }
   },
-  mounted(){this.poll();setInterval(()=>this.poll(),1800);setInterval(()=>this.measure(),60000)}
+  mounted(){this.poll();setInterval(()=>this.poll(),1800);setInterval(()=>this.measure(),60000);setInterval(()=>this.workTime(),15000)}
 }).mount('#app')

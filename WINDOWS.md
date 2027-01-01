@@ -1,6 +1,58 @@
 # ClipSmelt Studio für Windows
 
-Die lokale Oberfläche erstellt aus einer freigegebenen Quelle eine Vorschau. Die Quellenauswahl und Freigabe bleiben bei dir. Erst nach einer gesonderten Bestätigung kann das Studio auf YouTube hochladen und den veröffentlichten Link bei Content Rewards einreichen.
+Die lokale Oberfläche erstellt aus einer freigegebenen Quelle eine Vorschau. Die Quellenauswahl und Freigabe bleiben bei dir. Erst nach deiner Freigabe kann das Studio auf YouTube hochladen und den veröffentlichten Link bei Content Rewards einreichen.
+
+## Die Ansichten
+
+| Ansicht | Wofür |
+|---|---|
+| **Übersicht** | Offene Aufgaben nach Dringlichkeit, Auftragsliste, nächste Termine |
+| **Kampagnen** | Eignung für den eigenen Kanal mit Begründung, geschätzter Ertrag, Betriebsart |
+| **Schnittplatz** | Briefing, Schnittliste, Quelle. Rechts steht, welche Passagen gewählt oder ausgelassen wurden und warum |
+| **Prüfbereich** | Befunde mit Zeitmarke, Untertitel, Schnitt, Bildausschnitt, Text und Freigabe |
+| **Veröffentlichungen** | Termine, Status, Einreichung, Nachweise, Entscheidung, Vergütung und Verlauf |
+| **Auswertung** | Handarbeit je Clip, Annahmequote, Beträge und Titelvergleich |
+| **Verbindungen** | Konten, Videoordner, Modelle, Cache |
+
+**Update von einer früheren Version:** Studio beenden, neu starten und die Installation der Texterkennung abwarten. Profile, Clips und Verlauf bleiben erhalten. Ältere Clips lassen sich ansehen und speichern. Die neuen Korrekturen brauchen einen neuen Schnitt, weil ihnen die Szenenkopie fehlt.
+
+## Prüfen und korrigieren
+
+- **Befunde.** Rot markierte Punkte sperren den Upload, bis sie korrigiert sind. Gelbe Punkte hakst du nach einer Sichtprüfung ab. Die Zeitmarke springt zur Stelle im Video.
+- **Untertitel.** Wörter ändern, ergänzen oder löschen und **Untertitel rendern** wählen. Dafür braucht es weder Whisper noch die Originaldatei. Jeder Clip behält eine kurze Szenenkopie im Clipordner.
+- **Wörterbuch.** Marken, Personen und Produkte im Kampagnenprofil eintragen. Eindeutige Abweichungen korrigiert das Studio vor dem Export. Spätere Abweichungen sperren den Upload und lassen sich im ganzen Stapel übernehmen.
+- **Schnitt.** Eindeutige Fehlstarts sind bereits entfernt. Wiederholte Beträge, Pausen und unsichere Stellen erscheinen als Vorschlag mit Vergleichsfassung. Selbstkorrekturen des Sprechers bleiben erhalten.
+- **Bildausschnitt.** Für jede Szene Totale oder Nahaufnahme festlegen. Die Vorgabe hat Vorrang vor dem Sprecherzoom.
+- **Texterkennung.** Das Studio liest jeden eingebrannten Untertitel und den Einstieg aus der fertigen MP4 zurück. Schlecht lesbare Stellen werden gemeldet. Die Erkennung läuft lokal.
+- **Werbehinweis.** Ohne passende Sprechpause hält das Studio das erste Bild kurz an, damit das Gespräch erst nach der Windows-Stimme beginnt. Reicht die erlaubte Länge nicht, wird der Ton abgesenkt und der Clip zur Prüfung markiert.
+
+## Freigeben, planen und pausieren
+
+- Eine Freigabe gilt für genau diese Datei, diesen Text, dieses Profil, diesen Kanal und diese Sichtbarkeit. Jede Änderung hebt sie auf.
+- **Termin** im Prüfbereich eintragen oder unter **Veröffentlichungen** mehrere Clips gemeinsam freigeben. Kampagnenclips brauchen für die gemeinsame Freigabe den **Stapelbetrieb**. Das Studio muss zum Termin laufen. Ab einer Stunde Verspätung hält es den Clip an.
+- **Alle Veröffentlichungen pausieren** stoppt neue Uploads und Einreichungen sofort. Ein bereits laufender Upload wird zu Ende geführt.
+- **Unklarer Upload.** Das Studio sucht zuerst im verbundenen Kanal nach dem Video. Nur ein eindeutiger Treffer wird übernommen. Sonst bleibt der Clip gesperrt, bis du in YouTube Studio nachgesehen hast. Die übrigen Clips laufen weiter.
+- **Nach einem Neustart** setzt das Studio unterbrochene Stapel fort. Fertige Clips werden nicht erneut gerendert.
+
+## Regelbetrieb
+
+Der Regelbetrieb nimmt neue Dateien aus einem freigegebenen Ordner, schneidet, prüft, terminiert und veröffentlicht innerhalb deiner Grenzen. Er lässt sich erst einschalten, wenn ein Clip dieser Kampagne auf diesem Kanal angenommen wurde. Im Profil dürfen keine Pflichtregeln offen sein. Die lokale KI muss laufen. Offene Befunde, geänderte Regeln, fehlende Nachweise, Ausnahmebegriffe oder eine unklare Textprüfung halten den Clip an.
+
+## Nachweise und Auswertung
+
+- Likes, Laufzeit und Engagement misst das Studio über YouTube. Fehlende Werte bleiben offen und zählen nicht als null. Manuelle Einreichung, parallele Veröffentlichung, Ticket und Länderanteil belegst du mit Link, Notiz oder Messwert.
+- **Länderanteile** kommen auf Wunsch aus YouTube Analytics. Dafür in der Google Cloud Console zusätzlich die **YouTube Analytics API** aktivieren und **Mit Zielgruppendaten verbinden** wählen.
+- **Handarbeit** misst das Studio im Prüfbereich, solange das Fenster sichtbar ist und in der letzten Minute benutzt wurde.
+- Der Wert je Arbeitsstunde erscheint erst, wenn mindestens ein Betrag einem Clip zugeordnet ist. Währungen bleiben getrennt.
+
+## Was noch nicht abgenommen ist
+
+- Ein vollständiger Lauf mit echter Kampagne, angenommener Einreichung und Gutschrift
+- Der 20VC-Test am Originalvideo. Die automatischen Tests bilden die sechs Stellen mit einem nachgestellten Transkript und Testbild nach. Sprecherzoom, Reaktion und Stimme brauchen die echte Aufnahme
+- Die Anbindung an Content Rewards richtet sich nach der veröffentlichten [API-Dokumentation](https://docs.contentrewards.com/api-reference/mcp) und wurde mit nachgestellten Antworten getestet, nicht mit einem echten Konto. Restbudget und Enddatum übermittelt der Anbieter nicht. Das Studio zeigt sie als unbekannt, eine Frist lässt sich im Profil eintragen
+- Der Betrieb auf einem Server. Rechenzeit und Speicherbedarf je Clip stehen dafür unter **Auswertung**
+
+Neue Kampagnen und Beitritte laufen weiterhin über die Website von Content Rewards. Instagram und andere Plattformen bedient das Studio nicht.
 
 ## Erster Start
 
@@ -15,7 +67,7 @@ winget install --id Python.Python.3.12 -e
 winget install --id Gyan.FFmpeg -e
 ```
 
-Der Launcher prüft die Voraussetzungen und installiert beim ersten Start Abhängigkeiten aus PyPI. Kein Docker, Node oder CUDA erforderlich. Die nachfolgenden Einstellungen gelten nur für das Studio. Das ursprüngliche `agent`-Programm hat einen anderen Datenspeicher und eigene Regeln für den Livebetrieb. Starte beide Programme nicht gleichzeitig für dieselben Kampagnen. Der ursprüngliche Schalter `DRY_RUN` steuert das Studio nicht. Hier lösen nur bestätigte Aktionen Uploads oder Einreichungen aus, auch ein privater Testupload überträgt das Video an Google.
+Der Launcher prüft die Voraussetzungen und installiert beim ersten Start Abhängigkeiten aus PyPI. Kein Docker, Node oder CUDA erforderlich. Die nachfolgenden Einstellungen gelten nur für das Studio. Das ursprüngliche `agent`-Programm hat einen anderen Datenspeicher und eigene Regeln für den Livebetrieb. Starte beide Programme nicht gleichzeitig für dieselben Kampagnen. Der ursprüngliche Schalter `DRY_RUN` steuert das Studio nicht. Hier lösen nur freigegebene Aktionen Uploads oder Einreichungen aus, auch ein privater Testupload überträgt das Video an Google.
 
 ## Falls Python 3.12 bei der Einrichtung abstürzt
 
@@ -44,14 +96,14 @@ Nach dem Update das laufende Studio beenden und mit demselben Startbefehl wie zu
 - **Untertitel** bleiben bei Geldbeträgen, Prozentangaben, Mengen und erkannten Namen zusammen. Lange Zeilen werden verkleinert. Die lokale KI darf ähnliche Schreibweisen einzelner Whisper-Wörter anhand von Briefing, Regeln und Zeitmarke korrigieren. Zahlen mit Ziffern sind für die KI gesperrt. Übernommene Änderungen stehen unter **KI-Korrekturen**. Bei einem Fehler bleiben die lokal gruppierten Wörter erhalten. Eine SRT oder VTT überspringt die KI-Korrektur. Das Originaltranskript im Cache bleibt unverändert.
 - **Sprecherzoom bei Querformat** untersucht vier Bilder pro Sekunde und wertet Positionen von Gesichtern und bei mehreren Personen Bewegungen der Mundregion aus. Ein stabiler Treffer vergrößert den Ausschnitt. Bei Unsicherheit bleibt die Totale. Reaktionen, schnelle Schnitte und seitliche Gesichter können die Auswahl täuschen. Bei Bedarf abwählen und neu schneiden. Rap und Hochformat werden nicht automatisch vergrößert.
 - **Einstieg** erscheint in der aktiven Vorschau für die ersten zwei Sekunden. Verlangt das Profil einen Einstieg und fehlt ein KI-Vorschlag, erzeugt das Studio einen lokalen Ersatz. Vor Veröffentlichung auf Kontext und Lesbarkeit prüfen und bei Bedarf bearbeiten. Das gilt auch bei abgeschalteter KI. Die separate Textprüfung für Profilclips bleibt erforderlich.
-- **Werbehinweis mit Windows-Stimme** verwendet bei Kampagnen einmal pro Stapel eine installierte SAPI-Stimme. Für Englisch spricht sie „Paid promotion“, für Deutsch oder automatische Sprachwahl „Bezahlte Werbung“. Das Studio sucht in den ersten zehn Sekunden eine passende Wortpause. Fehlt sie, senkt es den Originalton ab Beginn während der Ansage ab. Geht dadurch eine wichtige Aussage unter, eine eigene WAV verwenden oder den Schnitt ändern. Bei fehlender Stimme bleibt die Vorschau sichtbar und der Upload gesperrt. Dann eine passende Windows-Stimme installieren oder mit eigener WAV erneut schneiden. Eigene Videos erhalten keine Werbespur.
+- **Werbehinweis mit Windows-Stimme** verwendet bei Kampagnen einmal pro Stapel eine installierte SAPI-Stimme. Für Englisch spricht sie „Paid promotion“, für Deutsch oder automatische Sprachwahl „Bezahlte Werbung“. Das Studio sucht in den ersten zehn Sekunden eine passende Wortpause. Fehlt sie, beginnt das Gespräch nach der Ansage auf einem kurzen Standbild. Passt das nicht in die erlaubte Länge, senkt das Studio den Originalton während der Ansage ab. Geht dadurch eine wichtige Aussage unter, eine eigene WAV verwenden oder den Schnitt ändern. Bei fehlender Stimme bleibt die Vorschau sichtbar und der Upload gesperrt. Dann eine passende Windows-Stimme installieren oder mit eigener WAV erneut schneiden. Eigene Videos erhalten keine Werbespur.
 - **MP4-Prüfung** läuft nach dem Rendern, nach einem geänderten Einstieg und vor dem Upload. Sie prüft Format, Dauer und Tonpegel, vergleicht eine eingemischte WAV mit dem Tonanfang und sucht in Bildstichproben nach den erwarteten Untertiteln, dem Einstieg, der Werbeeinblendung und dem Profil-Logo. Bei Fehlern bleibt der Upload gesperrt. Die Prüfung benötigt die Arbeitsdateien einschließlich captions.ass und gegebenenfalls voice.wav und Profil-Logo. Sie bestätigt weder die Herkunft des Materials noch die inhaltliche Richtigkeit oder Verständlichkeit. Vor Freigabe den kompletten Clip ansehen und anhören.
 
 ## Stapel aus einer Aufnahme
 
 1. Im Schnittplatz unter **Clips aus diesem Video** die gewünschte Obergrenze von eins bis zehn auswählen. **Automatisch** plant etwa einen Clip pro voller Minute, mindestens einen und höchstens zehn. Ist die Mindestlänge größer als eine Minute, gilt sie als Abstand für diese Schätzung.
 2. **Stapel erstellen** anklicken. Das Studio liest die Untertitel oder transkribiert einmal, bewertet Passagen und wählt eine möglichst große, überschneidungsfreie Gruppe aus. Der Umfang hängt von Sprachanteil, Ausschlüssen, Mindestlänge und Material ab. Für ein kurzes Video können weniger Clips entstehen.
-3. Über die nummerierten Schaltflächen wechseln. Jeder Clip erhält eine eigene Vorschau. Die lokale KI arbeitet nacheinander. Vor dem Hochladen jeden Clip einzeln prüfen und bestätigen. Der Stapel löst keine automatische Veröffentlichung oder Einreichung aus.
+3. Über die nummerierten Schaltflächen wechseln. Jeder Clip erhält eine eigene Vorschau. Die lokale KI arbeitet nacheinander. Vor dem Hochladen jeden Clip einzeln prüfen und bestätigen. Ohne Freigabe veröffentlicht oder reicht das Studio nichts ein.
 4. **Schnittplatz zurücksetzen** leert die Eingabefelder und die Auswahl. Ungespeicherte Eingaben im aktuellen Formular gehen verloren. Gespeicherte Clips lassen sich über die Auswahlliste wieder öffnen.
 
 ## Whisper, Fortschritt und Transkript-Cache
@@ -84,8 +136,8 @@ In Magnitude das gewünschte Chatmodell laden und einen laufenden Auftrag abschl
 
 - Unter **Verbindungen → Videoordner** beispielsweise `D:\ClipSmelt` eintragen und **Ordner speichern** wählen. Das Studio prüft Schreibzugriff und legt für neue Clips eigene Unterordner an. Bei fehlendem Laufwerk den Ordner wieder verfügbar machen oder einen anderen wählen. Ein leeres Feld stellt den Standard wieder her. Frühere Clips behalten ihren Pfad. Kontodaten und Auftragsliste bleiben in `%LOCALAPPDATA%\ClipSmelt\Studio`. Browser, Windows und Whisper können weiterhin temporäre Dateien und Modelle auf dem Systemlaufwerk ablegen.
 - **Speichern unter …** sichert die aktuelle MP4 inklusive aktivem Einstieg. Browser ohne Dateiauswahldialog verwenden ihren Downloadordner. **Stapel speichern …** erstellt im aktuell eingestellten Videoordner einen neuen Unterordner mit nummerierten Kopien der fertigen Clips. Plane dafür zusätzlichen Speicherplatz ein. Die interne `clip.mp4` ist die Fassung ohne den nachträglich erzeugten Einstieg.
-- **Clip lokal löschen** oder **Stapel lokal löschen** entfernt nach Bestätigung die Arbeitsdateien einschließlich der zugehörigen lokalen Vorschauen. Die Originalaufnahme außerhalb des Studios, gesonderte Exporte, YouTube und Content Rewards bleiben erhalten. Frühere Uploads und unklare Uploadversuche bleiben für die Statuskontrolle und den Schutz vor Doppeluploads unter **Titelanalyse → Lokal entfernte Uploads** nachvollziehbar.
-- Wenn die Clipordner bereits im Explorer gelöscht wurden, unter **Vorschau → Clipliste aufräumen → Fehlende Ordner suchen** die Treffer prüfen und **Fehlende Einträge entfernen** bestätigen. Das Studio prüft die Liste erneut und überspringt Ordner mit nicht erreichbarem übergeordnetem Speicherort. Bei diesem Vorgang werden keine Dateien gelöscht.
+- **Clip lokal löschen** oder **Stapel lokal löschen** entfernt nach Bestätigung die Arbeitsdateien einschließlich der zugehörigen lokalen Vorschauen. Die Originalaufnahme außerhalb des Studios, gesonderte Exporte, YouTube und Content Rewards bleiben erhalten. Frühere Uploads und unklare Uploadversuche bleiben für die Statuskontrolle und den Schutz vor Doppeluploads unter **Veröffentlichungen** und **Auswertung → Lokal entfernte Uploads** nachvollziehbar.
+- Wenn die Clipordner bereits im Explorer gelöscht wurden, unter **Prüfbereich → Aufräumen → Fehlende Ordner suchen** die Treffer prüfen und **Fehlende Einträge entfernen** bestätigen. Das Studio prüft die Liste erneut und überspringt Ordner mit nicht erreichbarem übergeordnetem Speicherort. Bei diesem Vorgang werden keine Dateien gelöscht.
 
 ## Untertitel für deutschsprachigen Rap
 
@@ -103,7 +155,7 @@ In Magnitude das gewünschte Chatmodell laden und einen laufenden Auftrag abschl
 4. Der Einstieg steht zwei Sekunden im Bild. Text ändern und **Einstieg rendern** wählen oder über **Einblender entfernen → Ohne Einstieg übernehmen** zurückkehren. Jede Änderung baut auf dem ursprünglichen Schnitt auf. Die zusätzliche Videofassung braucht Speicherplatz.
 5. Bei Kampagnen nach Änderungen **Entwurf prüfen** wählen. Die KI vergleicht die verfügbaren Texte. Bild, Ton, Originalbriefing, Rechte und Vorabfreigaben selbst kontrollieren. Der Hinweis ersetzt keine Freigabe.
 
-Unter **Titelanalyse** lassen sich die Aufrufe der öffentlichen Studio-Uploads des verbundenen Kanals aktualisieren. Optional die automatische Abfrage für fällige Messungen bei geöffnetem Studio einschalten. Das Studio speichert pro Clip den ersten verfügbaren öffentlichen Messwert zwischen 24 und 48 Stunden nach Upload. Ohne Abfrage im Zeitfenster entsteht kein Vergleichswert. Extern umbenannte Videos werden bei abweichendem Titel ausgelassen. Eigene Titel werden separat dargestellt. Ab drei Messungen pro vorgeschlagenem Titelstil fließen Anzahl und Median als Orientierung in neue Entwürfe ein. Das ist eine Beobachtung, kein Nachweis für die Wirkung eines Titels.
+Unter **Auswertung** lassen sich die Aufrufe der öffentlichen Studio-Uploads des verbundenen Kanals aktualisieren. Optional die automatische Abfrage für fällige Messungen bei geöffnetem Studio einschalten. Das Studio speichert pro Clip den ersten verfügbaren öffentlichen Messwert zwischen 24 und 48 Stunden nach Upload. Ohne Abfrage im Zeitfenster entsteht kein Vergleichswert. Extern umbenannte Videos werden bei abweichendem Titel ausgelassen. Eigene Titel werden separat dargestellt. Ab drei Messungen pro vorgeschlagenem Titelstil fließen Anzahl und Median als Orientierung in neue Entwürfe ein. Das ist eine Beobachtung, kein Nachweis für die Wirkung eines Titels.
 
 ### Abweichende lokale Konfiguration
 
@@ -121,7 +173,7 @@ $env:STUDIO_AI = "http://127.0.0.1:10100/inference/v1"
 ### Content Rewards
 
 1. **Content Rewards abgleichen** wählen und die persönliche Anmeldung im Browser abschließen. OAuth nutzt einen temporären Rückruf auf 127.0.0.1, Port 8766. Ein Organisationsschlüssel eignet sich dafür nicht. Für Einreichungen beim Anbieter **Read and write** wählen. Über **Neu anmelden** lässt sich die lokale Creator-Anmeldung zurücksetzen.
-2. Unter **Kampagnen** erscheinen aktive YouTube-Kampagnen, denen du beigetreten bist oder zu denen du eingeladen wurdest, soweit die API sie freigibt. Neue Kampagnen direkt beim Anbieter suchen und beitreten. Das Studio sortiert nach Vergütung pro 1.000 Aufrufe innerhalb einer Währung. Der höchste USD-CPM lässt sich direkt auswählen. Ländersätze, individuelle Konditionen, Mindestwerte und Restbudget selbst prüfen.
+2. Unter **Kampagnen** erscheinen aktive YouTube-Kampagnen, denen du beigetreten bist oder zu denen du eingeladen wurdest, soweit die API sie freigibt. Neue Kampagnen direkt beim Anbieter suchen und beitreten. Das Studio sortiert zuerst nach Eignung für den eigenen Kanal und dann nach Vergütung innerhalb einer Währung. Ländersätze, individuelle Konditionen, Mindestwerte und Restbudget selbst prüfen.
 3. **Gutgeschrieben** und **Offen** beziehen sich auf das gesamte Creator-Konto zum letzten erfolgreichen Abgleich. Nur vom Anbieter gemeldete Beträge zählen. Die Ansicht zeigt keine Prognosen. Die Aufrufe betreffen nur Studio-Uploads zum letzten Statusabruf.
 
 ### YouTube
@@ -140,13 +192,13 @@ Das Studio unterstützt eigene private Testclips sowie Kampagnen für ein allgem
 - Nur für aktive Kampagnen mit Schreibzugriff lässt sich **Öffentlich** auswählen. Vor dem Upload prüft das Studio Kanal, Dateiprüfsumme, Pflichttext und die abgerufenen Kampagnendaten. Die Upload-Bestätigung nennt Kanal und Sichtbarkeit. **Direkt nach der Veröffentlichung einreichen** ist optional.
 - Bei aktivierter Einreichung prüft das Studio etwa eine Minute lang, ob YouTube das öffentliche, verarbeitete Video mit Werbekennzeichnung bestätigt. Bei Verzögerung **Status prüfen**, dann **Jetzt einreichen**. Das Studio rechnet vorsichtig mit 30 Minuten ab Uploadbestätigung. Die aktuellen Plattformvorgaben gehen vor.
 - Bei einer unklaren Einreichungsantwort im Creator-Konto nachsehen. Eine Wiederholung für denselben Auftrag verwendet denselben Idempotenzschlüssel. Nur eine passende Submission-ID zählt als eingereicht. **Status prüfen** aktualisiert die Entscheidung. Eine Einreichung garantiert weder Annahme noch Geld.
-- Bei unklarem Uploadstatus zuerst YouTube Studio prüfen. Es gibt keinen automatischen zweiten Upload. Eine bereits veröffentlichte URL kann im Creator-Konto manuell eingereicht werden.
+- Bei unklarem Uploadstatus **Mit YouTube abgleichen** wählen. Es gibt keinen automatischen zweiten Upload. Eine bereits veröffentlichte URL kann im Creator-Konto manuell eingereicht werden.
 
 ## Lokale Daten und Entwicklung
 
 Die Oberfläche ist ausschließlich an 127.0.0.1 gebunden. Keine Portfreigabe einrichten. Sitzungen liegen per Windows-DPAPI an das Benutzerkonto gebunden im Studio-Ordner. Die Client-JSON, `state.json`, Briefings, Untertitel, Aufnahmen und Ergebnisse liegen dort als normale Dateien. Die kopierte Videoquelle wird nach Verarbeitung entfernt. Arbeitsdateien abgebrochener Aufträge können zurückbleiben. Berechtigungen bei Bedarf direkt bei Google und Content Rewards widerrufen.
 
-Der Fork verwendet ClipSmelts bestehende Module für Whisper, FFmpeg, Bildausschnitt, Audio und Untertitel. Das Studio verwaltet Aufträge unabhängig vom alten Autopiloten. Vue 3 wird lokal aus dem Paket trame-client geladen. Das Studio benutzt die [offizielle MCP-Schnittstelle](https://docs.contentrewards.com/api-reference/mcp) mit persönlicher OAuth-Anmeldung. Es gibt keinen Browser-Autopiloten, keine Zeitplanung und keinen Serverbetrieb.
+Der Fork verwendet ClipSmelts bestehende Module für Whisper, FFmpeg, Bildausschnitt, Audio und Untertitel. Das Studio verwaltet Aufträge unabhängig vom alten Autopiloten. Vue 3 wird lokal aus dem Paket trame-client geladen. Das Studio benutzt die [offizielle MCP-Schnittstelle](https://docs.contentrewards.com/api-reference/mcp) mit persönlicher OAuth-Anmeldung. Es gibt keinen Browser-Autopiloten und keinen Serverbetrieb.
 
 Nach dem ersten Start im Repository testen. Die Suite nutzt FFmpeg und simulierte Anbieterantworten. Sie lädt nichts hoch.
 

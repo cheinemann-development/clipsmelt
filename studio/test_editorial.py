@@ -154,7 +154,7 @@ def test_storage_and_hook_export(tmp_path, monkeypatch):
     assert studio.folder(job) == folder
     assert studio.folder(ready()).parent == studio.root
 
-    def output_clip(directory, text):
+    def output_clip(directory, text, *_):
         edited = directory / "opening-0123456789abcdef0123456789abcdef.mp4"
         edited.write_bytes(text.encode())
         return edited.name
@@ -214,6 +214,23 @@ def test_partial_batch_and_offline_ai(tmp_path, monkeypatch):
     assert len({j["key"] for j in jobs}) == 3
     assert "private" not in jobs[1]["error"]
     assert "Magnitude" in jobs[0]["ai_error"]
+    # The source stays until the failed clip was repeated. Finished clips are kept.
+    assert (folder / "source.mp4").exists() and jobs[1]["resumable"]
+    monkeypatch.setattr(
+        media,
+        "render_clip",
+        lambda src, target, *_: (
+            (target / "clip.mp4").write_bytes(b"again")
+            and {"text": "Test", "duration": 5, "prefix": ""}
+        ),
+    )
+    first = jobs[0]["fingerprint"]
+    studio.action(Action(action="resume", job=jobs[1]["id"]))
+    step = studio.next_step(0)
+    step[0](*step[1:])
+    once.assert_called_once()
+    assert [j["phase"] for j in studio.data["jobs"]] == ["preview"] * 3
+    assert jobs[0]["fingerprint"] == first
     assert not (folder / "source.mp4").exists()
 
 

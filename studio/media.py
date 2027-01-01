@@ -1,10 +1,15 @@
-"""Analyze each source once, then render independent vertical previews."""
+"""Analyze each source once, then render independent vertical previews.
+
+Every clip is rendered from its own scene.mp4, so corrections never need the
+original recording again.
+"""
 
 import os
 import re
 import shutil
 import subprocess
 import sys
+import textwrap
 import uuid
 from bisect import bisect_right
 from contextlib import suppress
@@ -14,7 +19,16 @@ import httpx
 from clipagent.media import ffmpeg as ff
 from clipagent.media import reframe, render, transcribe
 
-from . import briefing, disclosure, editorial, polish, speaker, transcripts
+from . import (
+    briefing,
+    disclosure,
+    editorial,
+    layout,
+    polish,
+    rework,
+    speaker,
+    transcripts,
+)
 from .accounts import Problem
 
 
@@ -32,17 +46,17 @@ def select(windows, endpoint):
     return windows[choice - 1], model[:90]
 
 
-def opening(folder, text):
+def opening(folder, text, base="clip.mp4", top=350):
     """Make every revision from the clean export. Never layer one hook on another."""
     if not text:
-        return "clip.mp4"
-    ass = polish.hook_ass(text)
+        return base
+    ass = polish.hook_ass(text, top)
     (folder / "opening.ass").write_text(ass, encoding="utf-8")
     name = "opening-" + uuid.uuid4().hex + ".mp4"
     try:
         ff.ffmpeg(
             "-i",
-            "clip.mp4",
+            base,
             "-vf",
             "subtitles=opening.ass",
             "-c:v",
@@ -133,13 +147,30 @@ def non_overlapping(candidates, limit):
     return [ordered[i] for i in row[-1][2]]
 
 
-def moments(words, energy, duration, low, high, exclude, limit=1):
+DANGLING = {
+    "and", "but", "so", "because", "which", "that", "or", "then", "und", "aber", "weil",
+    "dass", "oder", "denn", "deshalb", "sondern", "also",
+}  # fmt: skip
+
+
+def similar(a, b):
+    """Shared vocabulary of two passages between 0 and 1."""
+    x, y = (
+        {t for t in map(rework.plain, c["text"].split()) if len(t) > 3} for c in (a, b)
+    )
+    if min(len(x), len(y)) < 5:
+        return 0.0
+    return len(x & y) / min(len(x), len(y))
+
+
+def moments(words, energy, duration, low, high, exclude, limit=1, report=None):
+    """Complete statements only. `report` collects why other passages were left out."""
     words = sorted(
         [w for w in words if 0 <= w["s"] < w["e"] <= duration + 0.2],
         key=lambda w: w["s"],
     )
     blocked = [x.strip().casefold() for x in exclude.split(",") if x.strip()]
-    candidates = []
+    candidates, refused = [], []
     last = -100
     for i, first in enumerate(words):
         start = max(0, first["s"] - 0.10)
@@ -170,34 +201,125 @@ def moments(words, energy, duration, low, high, exclude, limit=1):
             span = span[: good[-1] + 1]
         end = min(end, max(start + low, span[-1]["e"] + 0.18))
         txt = " ".join(w["w"] for w in span)
+        item = {"start": start, "end": end, "text": txt}
         if any(phrase in txt.casefold() for phrase in blocked):
+            refused.append(dict(item, reason="Enthält einen ausgeschlossenen Begriff"))
             continue
         levels = energy[int(start) : int(end) + 1] or [-45]
+        opens = rework.plain(first["w"]) in DANGLING
         score = (
             2 * boundary
             + 2 * bool(good)
+            - 1.5 * opens
             + int("?" in txt[:120])
             + min(3, len(span) / (end - start))
             + sum(levels) / len(levels) / 20
             - max(0, end - span[-1]["e"] - 1)
         )
+        reasons = [
+            text
+            for ok, text in (
+                (boundary, "beginnt an einer Satzgrenze"),
+                (good, "endet mit vollständigem Satz"),
+                ("?" in txt[:120], "Frage im Einstieg"),
+                (len(span) / (end - start) > 2, "dichtes Gespräch"),
+            )
+            if ok
+        ]
         # A little leading/trailing audio should not put adjacent words on screen.
+        following = words[i + len(span) : i + len(span) + 12]
         candidates.append(
-            {"start": start, "end": end, "text": txt, "score": score, "words": span}
+            dict(
+                item,
+                score=score,
+                words=span,
+                complete=boundary and bool(good) and not opens,
+                why=", ".join(reasons),
+                after=" ".join(w["w"] for w in following),
+            )
         )
     if limit > 1 and candidates:
-        return non_overlapping(candidates, limit)
+        # A batch contains fewer clips rather than half sentences or repeats.
+        whole = [c for c in candidates if c["complete"]]
+        refused += [
+            dict(c, reason="Kein vollständiger Gedanke: Anfang oder Ende fehlt")
+            for c in candidates
+            if whole and not c["complete"]
+        ]
+        pool = whole or candidates
+        while True:
+            chosen = non_overlapping(pool, limit)
+            twin = next(
+                (
+                    (
+                        min(a, b, key=lambda c: c["score"]),
+                        max(a, b, key=lambda c: c["score"]),
+                    )
+                    for n, a in enumerate(chosen)
+                    for b in chosen[n + 1 :]
+                    if similar(a, b) > 0.75
+                ),
+                None,
+            )
+            if not twin:
+                break
+            pool = [c for c in pool if c is not twin[0]]
+            refused.append(
+                dict(
+                    twin[0],
+                    reason=f"Sagt fast dasselbe wie ab {twin[1]['start']:.0f} s",
+                )
+            )
+        refused += [
+            dict(c, reason="Überschneidet sich mit einer besseren Passage")
+            for c in pool
+            if not any(c is x for x in chosen)
+        ]
+        if report is not None:
+            report.extend(summary(refused, chosen))
+        return chosen
     ranked = []
     for item in sorted(candidates, key=lambda x: -x["score"]):
         if all(abs(prev["start"] - item["start"]) >= low * 0.6 for prev in ranked):
             ranked.append(item)
         if len(ranked) == 8:
             break
+    if report is not None:
+        refused += [
+            dict(c, reason="Schwächer als die gewählte Passage") for c in ranked[1:]
+        ]
+        report.extend(summary(refused, ranked[:1]))
     if not ranked:
         raise Problem(
             "Keine passende Passage. Länge, Ausschlüsse und Untertitel prüfen."
         )
     return ranked
+
+
+def summary(refused, chosen, limit=12):
+    """One line per passage that is not already part of a chosen clip."""
+    result = []
+    # The reason of a complete statement says more than that of its fragments.
+    for item in sorted(refused, key=lambda c: (not c.get("complete"), c["start"])):
+        taken = [(c["start"], c["end"]) for c in chosen] + [
+            (r["start"], r["end"]) for r in result
+        ]
+        length = item["end"] - item["start"]
+        if any(
+            min(item["end"], e) - max(item["start"], s) > length / 2 for s, e in taken
+        ):
+            continue
+        result.append(
+            {
+                "start": round(item["start"], 1),
+                "end": round(item["end"], 1),
+                "text": item["text"][:140],
+                "reason": item["reason"],
+            }
+        )
+        if len(result) == limit:
+            break
+    return sorted(result, key=lambda r: r["start"])
 
 
 def fetch(video_id, folder):
@@ -397,6 +519,7 @@ def prepare(folder, job, progress, *, report=None, source_hash=None):
     high = job["high"]
     if limit > 1:
         high = min(high, max(job["low"], info.duration / limit * 0.9))
+    skipped = []
     candidates = moments(
         transcript["words"],
         ff.audio_energy_per_second(source),
@@ -405,7 +528,9 @@ def prepare(folder, job, progress, *, report=None, source_hash=None):
         high,
         job["exclude"],
         limit,
+        skipped,
     )
+    transcript["skipped"] = skipped
     if limit > 1:
         return info, transcript, candidates, "Lokale Stapelauswahl"
     winner, ranker = candidates[0], "Lokale Bewertung"
@@ -427,22 +552,136 @@ def prepare(folder, job, progress, *, report=None, source_hash=None):
     return info, transcript, [winner], ranker
 
 
-def render_clip(source_folder, folder, job, info, transcript, winner, ranker):
-    source = source_folder / "source.mp4"
-    start, end = winner["start"], winner["end"]
-    if job.get("speaker_zoom") and job.get("profile") != "rap":
-        rf = speaker.choose(source, start, end, info.width, info.height)
+def extract(source, folder, start, end):
+    """A short, clean working copy. All later corrections start from this file."""
+    scene = folder / "scene.mp4"
+    ff.ffmpeg(
+        "-ss", f"{start:.3f}", "-t", f"{end - start:.3f}", "-i", str(source.resolve()),
+        "-map", "0:v:0", "-map", "0:a:0", "-c:v", "libx264", "-preset", "veryfast",
+        "-crf", "15", "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "192k",
+        "-ar", "48000", "-movflags", "+faststart", str(scene),
+    )  # fmt: skip
+    return scene
+
+
+def timeline(scene, out, parts, lead):
+    """Apply removed passages and an optional still opening for the spoken notice."""
+    graph, labels = [], ""
+    for i, (a, b) in enumerate(parts):
+        graph.append(f"[0:v]trim={a:.4f}:{b:.4f},setpts=PTS-STARTPTS,fps=30[v{i}]")
+        graph.append(
+            f"[0:a]atrim={a:.4f}:{b:.4f},asetpts=PTS-STARTPTS,"
+            f"afade=t=in:d=0.012,afade=t=out:st={max(0, b - a - 0.012):.4f}:d=0.012[a{i}]"
+        )
+        labels += f"[v{i}][a{i}]"
+    # Repeat the last picture briefly, so rounding never makes the picture end before the sound.
+    graph.append(
+        f"{labels}concat=n={len(parts)}:v=1:a=1[vj][ac];"
+        "[vj]tpad=stop_duration=0.2:stop_mode=clone[vc]"
+    )
+    if lead:
+        graph.append(f"[vc]tpad=start_duration={lead:.3f}:start_mode=clone[v]")
+        graph.append(f"[ac]adelay={round(lead * 1000)}:all=1[a]")
     else:
-        rf = reframe.choose(source, start, end, info.width, info.height)
-    label = "Werbung · #Ad" if job["language"] != "en" else "Ad · Paid promotion"
+        graph += ["[vc]null[v]", "[ac]anull[a]"]
+    ff.ffmpeg(
+        "-i", str(scene), "-filter_complex", ";".join(graph), "-map", "[v]", "-map", "[a]",
+        "-c:v", "libx264", "-preset", "veryfast", "-crf", "15", "-pix_fmt", "yuv420p",
+        "-c:a", "aac", "-b:a", "192k", "-ar", "48000", str(out),
+    )  # fmt: skip
+    return out
+
+
+def framing(scene, job, edit, info):
+    """Detect speakers once per scene. Manual decisions are merged at render time."""
+    if edit.get("auto") is None:
+        choose = (
+            speaker.choose
+            if job.get("speaker_zoom") and job.get("profile") != "rap"
+            else reframe.choose
+        )
+        rf = choose(scene, 0.0, info.duration, info.width, info.height)
+        edit["auto"] = {
+            "mode": rf.mode,
+            "x": rf.center_x,
+            "reason": rf.reason,
+            "segments": [list(s) for s in rf.segments],
+        }
+    auto = edit["auto"]
+    manual = edit.get("shots") or []
+    if manual and info.width > info.height:
+        segments = rework.merge_framing(auto["segments"], manual)
+        return reframe.Reframe(
+            "speaker" if segments else "blurfit",
+            reason=f"Bildausschnitt von Hand · {len(manual)} Vorgaben",
+            segments=segments,
+        )
+    return reframe.Reframe(
+        auto["mode"],
+        center_x=auto["x"],
+        reason=auto["reason"],
+        segments=tuple(tuple(s) for s in auto["segments"]),
+    )
+
+
+def compose(folder, job, edit, logo=None):
+    """Render scene.mp4 and the edit decisions into folder/work. Nothing else is touched."""
+    scene = folder / "scene.mp4"
+    work = folder / "work"
+    shutil.rmtree(work, ignore_errors=True)
+    work.mkdir()
+    info = ff.probe(scene)
+    rf = framing(scene, job, edit, info)
+    parts = rework.keep(edit["duration"], rework.active_cuts(edit))
+    length = sum(b - a for a, b in parts)
+    words = rework.move_words(edit["words"], parts)
+    if not words:
+        raise Problem("Nach dem Schnitt bleibt kein Untertitel übrig.")
     sponsored = job["campaign"]["id"] != "local"
-    prefix = (label + "\n" + job["tags"]).strip() if sponsored else ""
+    voice = folder / "voice.wav"
+    offset = lead = spoken = 0.0
+    covers = False
+    if sponsored and voice.exists():
+        spoken = ff.probe(voice).duration
+        if not 0.25 < spoken < min(length, 10):
+            raise Problem(
+                "Der gesprochene Werbehinweis muss kürzer als Clip und 10 Sekunden sein."
+            )
+        if job.get("voice_source") == "Windows-Stimme":
+            gap = disclosure.placement(words, 0, length, spoken)
+            if gap is not None:
+                offset = gap
+            elif length + spoken + 0.12 <= job["high"]:
+                # Hold the first picture, then let the conversation start cleanly.
+                lead = round((spoken + 0.12) * 30) / 30
+            else:
+                covers = True
+        else:
+            covers = any(w["s"] < spoken for w in words)
+    cut = lead or parts != [(0.0, edit["duration"])]
+    base = timeline(scene, work / "base.mp4", parts, lead) if cut else scene
+    words = rework.move_words(edit["words"], parts, lead)
+    if cut and rf.segments:
+        rf = reframe.Reframe(
+            rf.mode,
+            rf.center_x,
+            rf.reason,
+            rework.move_segments(rf.segments, parts, lead),
+        )
+    duration = length + lead if cut else min(length, info.duration)
+    position = briefing.POSITIONS[job.get("rules", {}).get("position", "top")]
+    try:
+        boxes = layout.faces(base, rf, info.width, info.height, duration)
+    except (OSError, ValueError, subprocess.SubprocessError, layout.cv2.error):
+        boxes = []
+    place = layout.choose(boxes, position if logo else None, lead)
+    label = "Werbung · #Ad" if job["language"] != "en" else "Ad · Paid promotion"
     out = render.render(
-        source,
-        start,
-        end,
-        winner["words"],
-        folder,
+        base,
+        0.0,
+        duration,
+        words,
+        work,
         rf,
         info.width,
         info.height,
@@ -450,29 +689,25 @@ def render_clip(source_folder, folder, job, info, transcript, winner, ranker):
             "required_on_screen_text": [label] if sponsored else [],
             "caption_words": 2,
             "safe_layout": True,
+            "caption_y": place["caption"],
             "caption_accent": "#B4FF67",
         },
-        logo=source_folder / "campaign.png" if job.get("logo") else None,
-        logo_y=briefing.POSITIONS[job.get("rules", {}).get("position", "top")],
+        logo=logo,
+        logo_y=position,
     )
-    # Optional creator-recorded voiceover. Attenuate source only during speech.
-    voice = source_folder / "voice.wav"
-    offset = 0
-    if sponsored and voice.exists():
-        t = ff.probe(voice).duration
-        if not 0.25 < t < min(out.duration, 10):
-            raise Problem(
-                "Der gesprochene Werbehinweis muss kürzer als Clip und 10 Sekunden sein."
-            )
-        if job.get("voice_source") == "Windows-Stimme":
-            offset = disclosure.placement(winner["words"], start, out.duration, t)
+    if spoken:
+        quiet = (
+            f"volume=0.22:enable='between(t,{offset},{offset + spoken})'"
+            if not lead
+            else "anull"
+        )
         ff.ffmpeg(
             "-i",
             str(out.path),
             "-i",
             str(voice),
             "-filter_complex",
-            f"[0:a]volume=0.22:enable='between(t,{offset},{offset + t})'[bed];"
+            f"[0:a]{quiet}[bed];"
             f"[1:a]loudnorm=I=-15:TP=-2:LRA=8,aresample=48000,adelay={round(offset * 1000)}:all=1[vo];"
             "[bed][vo]amix=inputs=2:duration=first:normalize=0,alimiter=limit=0.95[a]",
             "-map",
@@ -485,14 +720,14 @@ def render_clip(source_folder, folder, job, info, transcript, winner, ranker):
             "48000",
             "-c:a",
             "aac",
+            "-t",
+            f"{duration:.3f}",
             "-movflags",
             "+faststart",
-            str(folder / "mix.mp4"),
+            str(work / "mix.mp4"),
         )
-        (folder / "mix.mp4").replace(out.path)
-        if source_folder != folder:
-            # Keep each preview auditable after deleting another member of this batch.
-            shutil.copyfile(voice, folder / "voice.wav")
+        (work / "mix.mp4").replace(out.path)
+    (work / "base.mp4").unlink(missing_ok=True)
     result = ff.probe(out.path)
     if (
         (result.width, result.height) != (1080, 1920)
@@ -504,16 +739,82 @@ def render_clip(source_folder, folder, job, info, transcript, winner, ranker):
         )
     return {
         "duration": round(result.duration, 2),
-        "start": round(start, 2),
-        "text": winner["text"],
-        "ranker": ranker,
-        "cut": {k: winner[k] for k in ("label", "note") if k in winner},
-        "rendered_logo": job.get("logo", ""),
+        "text": " ".join(w["w"] for w in words),
+        "timeline": [{"w": w["w"], "s": w["s"], "e": w["e"]} for w in words],
+        "rendered_logo": job.get("logo", "") if logo else "",
         "audit_required": True,
-        "framing": rf.reason if job.get("speaker_zoom") else "",
+        "framing": rf.reason if job.get("speaker_zoom") or edit.get("shots") else "",
+        "landscape": info.width > info.height,
+        "layout": place,
+        "lead": lead,
         "voice_offset": offset,
-        "voice_mixed": sponsored and voice.exists(),
-        "title": re.sub("[<>]", "", winner["text"])[:86],
+        "voice_mixed": bool(spoken),
+        "voice_covers": covers,
+    }
+
+
+def commit(folder, name="clip.mp4"):
+    """Publish a finished composition. Until here the previous version stays intact."""
+    work = folder / "work"
+    (work / "clip.mp4").replace(folder / name)
+    (work / "captions.ass").replace(folder / "captions.ass")
+    shutil.rmtree(work, ignore_errors=True)
+    return name
+
+
+def begin(source_folder, folder, job, clip):
+    """Create scene and edit decisions for a new clip."""
+    start, end = clip["start"], clip["end"]
+    scene = extract(source_folder / "source.mp4", folder, start, end)
+    duration = min(end - start, ff.probe(scene).duration)
+    words = []
+    for w in clip["words"]:
+        s, e = max(0.0, w["s"] - start), min(duration, w["e"] - start)
+        if e > s:
+            words.append(dict(w, s=round(s, 3), e=round(e, 3)))
+    try:
+        heard = rework.listen(scene)
+    except (OSError, ValueError, ImportError):
+        heard = []
+    return {
+        "duration": duration,
+        "original": [dict(w) for w in words],
+        "words": words,
+        "heard": [[round(a, 2), round(b, 2)] for a, b in heard],
+        "cuts": []
+        if job["demo"]
+        else rework.suggest(
+            words, duration, heard, job["low"], job.get("profile") == "rap"
+        ),
+        "shots": [],
+        "auto": None,
+        "after": clip.get("after", ""),
+    }
+
+
+def render_clip(source_folder, folder, job, info, transcript, winner, ranker):
+    voice = source_folder / "voice.wav"
+    if source_folder != folder and voice.exists():
+        # Keep each preview auditable after deleting another member of this batch.
+        shutil.copyfile(voice, folder / "voice.wav")
+    edit = begin(source_folder, folder, job, winner)
+    logo = source_folder / "campaign.png" if job.get("logo") else None
+    meta = compose(folder, job, edit, logo)
+    commit(folder)
+    rework.store(folder, edit)
+    sponsored = job["campaign"]["id"] != "local"
+    label = "Werbung · #Ad" if job["language"] != "en" else "Ad · Paid promotion"
+    prefix = (label + "\n" + job["tags"]).strip() if sponsored else ""
+    return {
+        **meta,
+        "base": "clip.mp4",
+        "start": round(winner["start"], 2),
+        "ranker": ranker,
+        "why": winner.get("why", ""),
+        "cut": {k: winner[k] for k in ("label", "note") if k in winner},
+        "title": textwrap.shorten(
+            re.sub("[<>]", "", meta["text"]), width=86, placeholder=" …"
+        ),
         "prefix": prefix,
         "description": prefix if sponsored else job["tags"],
         "speech": transcript["model"],

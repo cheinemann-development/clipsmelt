@@ -65,7 +65,9 @@ def test_corrections_preserve_meaning_and_clock(monkeypatch):
     assert ai.call_args.args[1]["rules"] == job["rules"]
     ai.side_effect = Problem("offline")
     clip, edits, warning = polish.prepare({"words": words}, job, "test", True)
-    assert not edits and warning == "offline" and "$10,000" in clip["text"]
+    # Protected names are corrected even without a running model.
+    assert edits == ["Higsfield, → Higgsfield,"] and warning == "offline"
+    assert "$10,000" in clip["text"]
 
 
 def test_speaker_switch_and_ambiguous():
