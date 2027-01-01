@@ -9,6 +9,8 @@ from functools import cache
 import cv2
 import numpy as np
 
+from . import rework
+
 
 @cache
 def engine():
@@ -45,8 +47,8 @@ def closeness(a, b):
     return SequenceMatcher(None, fold(a), fold(b)).ratio()
 
 
-def captions(path):
-    """Distinct caption lines with the middle of their time on screen."""
+def spans(path):
+    """Distinct caption lines with start and end on screen."""
     groups = []
     for line in path.read_text("utf-8").splitlines():
         if not line.startswith("Dialogue: 0,"):
@@ -61,7 +63,20 @@ def captions(path):
             groups[-1][1] = end
         else:
             groups.append([start, end, text])
-    return [((a + b) / 2, text) for a, b, text in groups if b - a >= 0.07]
+    return [(a, b, text) for a, b, text in groups if b - a >= 0.07]
+
+
+def captions(path):
+    return [((a + b) / 2, text) for a, b, text in spans(path)]
+
+
+def misspelt(text, job):
+    """A readable spelling close to a confirmed name, as it is burned into the picture."""
+    for token in text.split():
+        hit = rework.near(token, job.get("rules", {}).get("terms", []))
+        if hit and hit[1] < 1.0 and rework.certain(token, hit):
+            return [re.sub(r"\W", "", token).upper(), hit[0]]
+    return None
 
 
 def read(path, job, fps, cap_area, hook_area):
@@ -94,9 +109,10 @@ def read(path, job, fps, cap_area, hook_area):
                     frame = None
                     continue
             image = frame[area]
-            best, score = "", -1.0
+            best, score, all_seen = "", -1.0, []
             for variant in (image, isolate(image)):
                 seen = lines(variant, several)
+                all_seen.append(seen)
                 ratio = closeness(seen, text)
                 if ratio > score:
                     best, score = seen, ratio
@@ -107,6 +123,10 @@ def read(path, job, fps, cap_area, hook_area):
                 unreadable.append(
                     {"t": round(t, 2), "expected": text, "read": best[:80]}
                 )
+                # Two independent readings with the same wrong name are evidence, not noise.
+                wrong = [misspelt(v, job) for v in all_seen]
+                if len(wrong) > 1 and wrong[0] and wrong[0] == wrong[1]:
+                    unreadable[-1]["name"] = wrong[0]
     finally:
         video.release()
     return {"count": len(wanted), "unreadable": unreadable}
