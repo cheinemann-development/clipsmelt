@@ -59,12 +59,25 @@ def prepare(folder, job):
         }
 
 
-def placement(words, start, duration, length):
-    """Find a real gap in the first ten seconds. None means speech would be covered."""
+def placement(
+    words, start, duration, length, heard=(), before=0.0, after=0.03, first=0.0
+):
+    """Find a real gap in the first ten seconds. None means speech would be covered.
+
+    A gap in the text alone proves nothing: `heard` holds the passages in which a
+    voice is audible on the cut conversation, whether they have a caption or not.
+    The notice keeps `after` seconds behind the last syllable and `before` seconds
+    ahead of the next one. `first` is the earliest moment the sound can begin at,
+    for a recording that opens with silence.
+    """
     limit = min(duration, 9.95)
-    at = 0.0
-    for word in words:
-        if at + length <= min(word["s"] - start, limit):
+    busy = sorted(
+        [(w["s"] - start, w["e"] - start) for w in words]
+        + [(a - start, b - start) for a, b in heard]
+    )
+    at = first
+    for a, b in busy:
+        if at + length <= min(a - before, limit):
             return round(at, 3)
-        at = max(at, word["e"] - start + 0.03)
+        at = max(at, b + after)
     return None

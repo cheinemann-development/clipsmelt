@@ -164,6 +164,7 @@ details.panel>summary{margin:0}
 .words{display:flex;flex-wrap:wrap;gap:6px;max-height:330px;overflow:auto;padding:2px}
 .word{display:inline-flex;align-items:center;border:1px solid var(--edge);border-radius:8px;background:#111519}
 .word.now{border-color:var(--lime)}
+.word.picked{outline:2px solid var(--lime)}
 .word input{width:auto;margin:0;border:0;padding:6px 2px;background:transparent}
 .word button{border:0;background:transparent;padding:6px;font-size:11px;color:var(--grey)}
 .shot{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-top:10px}

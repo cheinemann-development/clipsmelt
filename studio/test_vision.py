@@ -714,6 +714,34 @@ def test_rule_mode_stops_when_unsure(release, monkeypatch, change, reason):
     assert reason.casefold() in studio.auto_holds(jobs[0])[0].casefold()
 
 
+@pytest.mark.parametrize(
+    ("change", "audit", "reason"),
+    [
+        ({"voice_covers": True, "voice_conflict": [3.2, 4.2]}, {}, "Werbehinweis liegt nicht frei (3.20–4.20 s)"),
+        ({}, {"notice": "covered", "notice_at": [6.21, 6.77]}, "Werbehinweis liegt nicht frei (6.21–6.77 s)"),
+        ({}, {"notice": "late", "notice_at": [9.6, 10.4]}, "Werbehinweis liegt nicht frei"),
+        ({}, {"speech": {"issues": [{"kind": "double", "t": 6.9, "until": 7.7, "text": "over ten"}]}}, "Ton und Untertitel"),
+        ({}, {"speech": {"open": "Lokales Sprachmodell nicht verfügbar."}}, "Ton und Untertitel"),
+        # A differing small word is a finding for a person, not a reason of its own.
+        ({}, {"speech": {"issues": [{"kind": "wording", "t": 1.0, "until": 1.1, "text": "are"}]}}, ""),
+    ],
+)  # fmt: skip
+def test_rule_mode_stops_on_sound_that_is_not_proven(
+    release, monkeypatch, change, audit, reason
+):
+    studio, jobs, _, _ = release
+    automatic(studio, jobs, monkeypatch)
+    studio.save(
+        jobs[2], phase="submitted", video="old", owner="channel", requested="public", sent=1,
+        decision={"state": "accepted"},
+    )  # fmt: skip
+    studio.quick("policy", "cmp", RULE)
+    assert not studio.auto_holds(jobs[0])
+    jobs[0].update(change, audit=dict(jobs[0].get("audit") or {}, **audit))
+    holds = studio.auto_holds(jobs[0])
+    assert any(reason in h for h in holds) if reason else not holds
+
+
 def test_rule_mode_runs_from_folder_to_submission(release, tmp_path, monkeypatch):
     studio, jobs, upload, _ = release
     studio.unattended = True  # released in code only, see Flow.unattended

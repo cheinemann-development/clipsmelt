@@ -19,12 +19,15 @@ Die lokale Oberfläche erstellt aus einer freigegebenen Quelle eine Vorschau. Di
 ## Prüfen und korrigieren
 
 - **Befunde.** Rot markierte Punkte sperren den Upload, bis sie korrigiert sind. Gelbe Punkte hakst du nach einer Sichtprüfung ab. Die Zeitmarke springt zur Stelle im Video.
-- **Untertitel.** Wörter ändern, ergänzen oder löschen und **Untertitel rendern** wählen. Dafür braucht es weder Whisper noch die Originaldatei. Jeder Clip behält eine kurze Szenenkopie im Clipordner.
+- **Untertitel.** Wörter ändern, ergänzen oder löschen und **Untertitel rendern** wählen. **↔** öffnet Beginn und Ende eines Worts als Zeit im fertigen Clip, etwa für einen kurzen Zwischenruf. Dafür braucht es weder Whisper noch die Originaldatei. Jeder Clip behält eine kurze Szenenkopie im Clipordner.
 - **Wörterbuch.** Marken, Personen und Produkte im Kampagnenprofil eintragen. Eindeutige Abweichungen korrigiert das Studio vor dem Export. Spätere Abweichungen sperren den Upload und lassen sich im ganzen Stapel übernehmen.
-- **Schnitt.** Eindeutige Fehlstarts sind bereits entfernt. Wiederholte Beträge, Pausen und unsichere Stellen erscheinen als Vorschlag mit Vergleichsfassung. Selbstkorrekturen des Sprechers bleiben erhalten.
+- **Schnitt.** Eindeutige Fehlstarts sind bereits entfernt, ebenso ein Wortrest vor dem ersten Satz, wenn die lokale Spracherkennung in der Aufnahme davor das Wort findet, das vor dem Clip begann. Ohne Sprachmodell oder ohne diesen Beleg bleibt der Anfang ein Vorschlag, auch wenn dazu kein Untertitel gehört. Wiederholte Beträge, Wiederholungen über einen Sprecherwechsel, Pausen und unsichere Stellen erscheinen als Vorschlag mit Vergleichsfassung. Selbstkorrekturen, Rückfragen und bewusste Wiederholungen bleiben erhalten. Bild, Ton, Untertitel, Bildausschnitt und Ansage folgen derselben Schnittliste in ganzen Einzelbildern.
+- **Zweite Erkennung.** Hörbare Stellen ohne Untertitel und Wörter, die über eine Stille gedehnt sind, erkennt das Studio einzeln noch einmal. So tauchen ein doppelter Anlauf oder ein kurzes „Wow!“ auf, die ein Durchlauf über den ganzen Clip verschluckt. Ergänzte Wörter stehen als Hinweis in der Liste. Ist nichts zu hören oder erkennt das Modell nichts, wird kein Wort erfunden. Die Stelle bleibt zum Anhören offen.
+- **Ton gegen Untertitel.** Nach jedem Rendern erkennt das Studio den fertigen Ton abschnittsweise und vergleicht ihn mit den Untertiteln im Bild. Ein zweimal hörbarer Anlauf, Gesprochenes ohne Untertitel und ein Betrag, der vor dem Ton im Bild steht, erscheinen mit Zeitmarke. Ohne lokales Sprachmodell bleibt der Punkt offen und der Regelbetrieb hält an. Das gilt auch für selbst gelieferte Untertitel aus SRT oder VTT. Songs im Profil Rap sind ausgenommen.
 - **Bildausschnitt.** Für jede Szene Totale oder Nahaufnahme festlegen. Die Vorgabe hat Vorrang vor dem Sprecherzoom.
 - **Texterkennung.** Das Studio liest jeden eingebrannten Untertitel und den Einstieg aus der fertigen MP4 zurück. Schlecht lesbare Stellen werden gemeldet. Die Erkennung läuft lokal.
-- **Werbehinweis.** Ohne passende Sprechpause hält das Studio das erste Bild kurz an, damit das Gespräch erst nach der Windows-Stimme beginnt. Reicht die erlaubte Länge nicht, wird der Ton abgesenkt und der Clip zur Prüfung markiert.
+- **Werbehinweis.** Eine Pause zählt nur, wenn sie im geschnittenen Ton zu hören ist. Eine Lücke im Transkript reicht nicht. Wurde in der Szene keine Stimme erkannt, entscheidet der gemessene Pegel. Ohne Pause hält das Studio das erste Bild kurz an, damit das Gespräch erst nach der Ansage beginnt. Reicht die erlaubte Länge auch dafür nicht, zeigt der Prüfbereich die Überlagerung mit genauer Zeit und der Regelbetrieb gibt den Clip nicht frei. Die Lage der Ansage wird im fertigen Ton nachgemessen.
+- **Einstieg.** Nennt ein vorgeschlagener Einstieg einen Betrag ohne die gesprochene Einschränkung, mit gegenteiliger Einschränkung, mit falschem Zeitraum oder mit falschem oder fehlendem Bezug, bleibt der belegte lokale Einstieg. Einschränkung, Zeitraum und Bezug müssen zur selben Nennung des Betrags gehören. Der verworfene Vorschlag steht als Hinweis in der Liste. Ein von Hand gesetzter Einstieg bleibt immer stehen, ein Widerspruch zum Ton wird angezeigt.
 
 ## Freigeben, planen und pausieren
 
@@ -100,7 +103,7 @@ Ein Kampagnenprofil kann die Cloud mit **Nur auf diesem Rechner verarbeiten** un
 
 - Ein vollständiger Lauf mit echter Kampagne, angenommener Einreichung und Gutschrift
 - Die OpenAI-Anbindung mit einem echten Schlüssel. Getestet sind Anfragen, Kosten und Fehlerfälle gegen einen nachgestellten Anbieter
-- Der 20VC-Test am Originalvideo. Die automatischen Tests bilden die Stellen mit einem nachgestellten Transkript und Testbild nach. Sprecherzoom, Reaktion und Stimme brauchen die echte Aufnahme
+- Ein neuer 20VC-Export aus dem Originalvideo. Am alten, fehlerhaften Export findet der Abnahmelauf die bekannten Fehler (siehe **Abnahme am fertigen Export**). Die automatischen Tests weisen Schnitt, Ton und Untertitel an erzeugten Testmedien nach. Der neue Export braucht das Original von 33:23 bis 34:01, das lokale Sprachmodell und die abschließende Hör- und Sichtprüfung
 - Die Anbindung an Content Rewards richtet sich nach der veröffentlichten [API-Dokumentation](https://docs.contentrewards.com/api-reference/mcp) und wurde mit nachgestellten Antworten getestet, nicht mit einem echten Konto. Restbudget und Enddatum übermittelt der Anbieter nicht. Das Studio zeigt sie als unbekannt, eine Frist lässt sich im Profil eintragen
 - Der Betrieb auf einem Server. Rechenzeit und Speicherbedarf je Clip stehen dafür unter **Auswertung**
 
@@ -148,7 +151,7 @@ Nach dem Update das laufende Studio beenden und mit demselben Startbefehl wie zu
 - **Untertitel** bleiben bei Geldbeträgen, Prozentangaben, Mengen und erkannten Namen zusammen. Lange Zeilen werden verkleinert. Die lokale KI darf ähnliche Schreibweisen einzelner Whisper-Wörter anhand von Briefing, Regeln und Zeitmarke korrigieren. Zahlen mit Ziffern sind für die KI gesperrt. Übernommene Änderungen stehen unter **KI-Korrekturen**. Bei einem Fehler bleiben die lokal gruppierten Wörter erhalten. Eine SRT oder VTT überspringt die KI-Korrektur. Das Originaltranskript im Cache bleibt unverändert.
 - **Sprecherzoom bei Querformat** untersucht vier Bilder pro Sekunde und wertet Positionen von Gesichtern und bei mehreren Personen Bewegungen der Mundregion aus. Ein stabiler Treffer vergrößert den Ausschnitt. Bei Unsicherheit bleibt die Totale. Reaktionen, schnelle Schnitte und seitliche Gesichter können die Auswahl täuschen. Bei Bedarf abwählen und neu schneiden. Rap und Hochformat werden nicht automatisch vergrößert.
 - **Einstieg** erscheint in der aktiven Vorschau für die ersten zwei Sekunden. Verlangt das Profil einen Einstieg und fehlt ein KI-Vorschlag, erzeugt das Studio einen lokalen Ersatz. Vor Veröffentlichung auf Kontext und Lesbarkeit prüfen und bei Bedarf bearbeiten. Das gilt auch bei abgeschalteter KI. Die separate Textprüfung für Profilclips bleibt erforderlich.
-- **Werbehinweis mit Windows-Stimme** verwendet bei Kampagnen einmal pro Stapel eine installierte SAPI-Stimme. Für Englisch spricht sie „Paid promotion“, für Deutsch oder automatische Sprachwahl „Bezahlte Werbung“. Das Studio sucht in den ersten zehn Sekunden eine passende Wortpause. Fehlt sie, beginnt das Gespräch nach der Ansage auf einem kurzen Standbild. Passt das nicht in die erlaubte Länge, senkt das Studio den Originalton während der Ansage ab. Geht dadurch eine wichtige Aussage unter, eine eigene WAV verwenden oder den Schnitt ändern. Bei fehlender Stimme bleibt die Vorschau sichtbar und der Upload gesperrt. Dann eine passende Windows-Stimme installieren oder mit eigener WAV erneut schneiden. Eigene Videos erhalten keine Werbespur.
+- **Werbehinweis mit Windows-Stimme** verwendet bei Kampagnen einmal pro Stapel eine installierte SAPI-Stimme. Für Englisch spricht sie „Paid promotion“, für Deutsch oder automatische Sprachwahl „Bezahlte Werbung“. Das Studio misst die Länge der WAV und sucht in den ersten zehn Sekunden des geschnittenen Tons eine hörbare Pause mit Abstand zu jeder Silbe. Fehlt sie, beginnt das Gespräch nach der Ansage auf einem kurzen Standbild, Einstieg und Untertitel verschieben sich mit. Passt das nicht in die erlaubte Länge, bleibt die Überlagerung als Befund mit Zeit stehen. Absenken allein gilt nicht als Lösung. Dann eine kürzere eigene WAV verwenden oder den Schnitt ändern. Bei fehlender Stimme bleibt die Vorschau sichtbar und der Upload gesperrt. Dann eine passende Windows-Stimme installieren oder mit eigener WAV erneut schneiden. Eigene Videos erhalten keine Werbespur.
 - **MP4-Prüfung** läuft nach dem Rendern, nach einem geänderten Einstieg und vor dem Upload. Sie prüft Format, Dauer und Tonpegel, vergleicht eine eingemischte WAV mit dem Tonanfang und sucht in Bildstichproben nach den erwarteten Untertiteln, dem Einstieg, der Werbeeinblendung und dem Profil-Logo. Bei Fehlern bleibt der Upload gesperrt. Die Prüfung benötigt die Arbeitsdateien einschließlich captions.ass und gegebenenfalls voice.wav und Profil-Logo. Sie bestätigt weder die Herkunft des Materials noch die inhaltliche Richtigkeit oder Verständlichkeit. Vor Freigabe den kompletten Clip ansehen und anhören.
 
 ## Stapel aus einer Aufnahme
@@ -280,6 +283,58 @@ uv pip install --python .\.venv-studio-313\Scripts\python.exe pytest
 .\.venv-studio-313\Scripts\python.exe -m pytest -q studio
 ~~~
 
+## Abnahme am fertigen Export
+
+Der Abnahmelauf prüft eine fertige MP4 ohne ihr Studio-Projekt gegen einen Abnahmekatalog. Er misst zuerst selbst: Format, Tonpegel, abschnittsweise erkannte Sprache und die aus den Bildern zurückgelesenen Texte. Erst danach vergleicht er mit den Anmerkungen des Katalogs. Alles läuft lokal. Es wird nichts hochgeladen und nichts neu gerendert.
+
+Katalog, Medien und Berichte liegen außerhalb des Repositorys. Der Bericht enthält erkannten Text und wird im Repository abgelehnt. Die maschinenlesbaren Sollzustände stehen in `studio/abnahme/kriterien.json`, ohne Zeiten und ohne Medien.
+
+**Alter Export als Gegenprobe.** Der Lauf muss die bekannten Fehler finden.
+
+```powershell
+.\.venv-studio\Scripts\python.exe -m studio.acceptance --reference "D:\Abnahme 20VC\alter Export.mp4" --manifest "D:\Abnahme 20VC\abnahmekatalog.json" --report "D:\Abnahme 20VC\Berichte\baseline.json"
+```
+
+```bash
+python -m studio.acceptance --reference "$REF" --manifest "$CASES" --report "$OUT/baseline.json"
+```
+
+**Neuer Export.** Im Studio die Kampagne wählen, das Original laden, 33:23 bis 34:01 schneiden, die beiden Kürzungen „over ten thousand“ und „it's definitely over“ unter **Schnitt** im Vergleich bestätigen und die MP4 über **Speichern unter …** ablegen. Dann mit dem alten Export vergleichen. Die Stellen des Katalogs werden im neuen Export anhand des Gesprochenen wiedergefunden, nicht anhand der alten Zeiten.
+
+```powershell
+.\.venv-studio\Scripts\python.exe -m studio.acceptance --reference "D:\Abnahme 20VC\alter Export.mp4" --candidate "D:\Abnahme 20VC\neuer Export.mp4" --manifest "D:\Abnahme 20VC\abnahmekatalog.json" --logo "D:\Abnahme 20VC\logo.png" --report "D:\Abnahme 20VC\Berichte\vergleich.json"
+```
+
+```bash
+python -m studio.acceptance --reference "$REF" --candidate "$NEW" --manifest "$CASES" --report "$OUT/vergleich.json"
+```
+
+Pfade mit Leerzeichen in Anführungszeichen setzen. Das Laufwerk ist beliebig. `--model` wählt Größe oder Ordner des lokalen Whisper-Modells. `--recognizer "PROGRAMM {media} {out} {start} {end}"` nimmt stattdessen ein anderes lokales Erkennungsprogramm, das eine JSON-Datei mit `words` (`w`, `s`, `e`) schreibt. `--logo` vergleicht das Logo im Bild mit der freigegebenen PNG. Die Original-PNG genügt, der Lauf bereitet sie wie das Studio auf. Ohne die Angabe bleibt dessen Herkunft offen.
+
+Jede Zeile des Berichts nennt Prüfung, alte und neue Zeit, Beobachtung, Verfahren, Messwerte, Sollzustand und eines von vier Ergebnissen.
+
+| Ergebnis | Bedeutung |
+|---|---|
+| bestanden | gemessen und in Ordnung |
+| fehlgeschlagen | gemessen und nicht in Ordnung |
+| manuell offen | nicht messbar oder nicht eindeutig, ein Mensch hört und sieht nach |
+| blockiert | Sprachmodell, Texterkennung oder Datei fehlen. Der Bericht nennt den Befehl für die Wiederholung |
+
+Der Lauf trennt zwei Aussagen. **Prüfergebnis** sagt, ob die Prüfung funktioniert hat, beim alten Export also „Fehler wie erwartet erkannt“. **Urteil zur Datei** sagt, ob die MP4 freigabefähig ist. Beim alten Export lautet es „nicht freigabefähig“.
+
+| Rückgabewert | Bedeutung |
+|---|---|
+| 0 | Referenz: Fehler wie erwartet erkannt. Neuer Export: alles gemessen und ohne Befund |
+| 1 | Neuer Export mit Fehlern. Referenz: Die Prüfung weicht von den Anmerkungen des Katalogs ab oder konnte einen angemerkten Fehler nicht nachweisen |
+| 2 | Datei fehlt, falsche Referenz oder blockiert |
+| 3 | Neuer Export ohne Fehler, aber mit Punkten für die Hör- und Sichtprüfung |
+
+Ein angeforderter Lauf ohne Referenz endet nie erfolgreich. Die abschließende Hör- und Sichtprüfung ersetzt der Lauf nicht.
+
+**Vorhandene Clips mit Szenenkopie.** Nach dem nächsten Rendern, etwa über **Untertitel rendern**, vergleicht das Studio den fertigen Ton mit den Untertiteln. Meldet es **Anlauf doppelt zu hören**, dort **Stelle erneut erkennen** wählen, die Wörter übernehmen und rendern. Danach steht die Kürzung unter **Schnitt** zum Vergleich. Liegt ein Untertitelwort über der Stelle, vorher mit **↔** dessen Beginn und Ende berichtigen.
+
+**Ältere Projekte ohne Szenenkopie.** Clips aus früheren Versionen haben keine `scene.mp4` im Clipordner. Untertitel und Schnitt lassen sich dort nicht neu rendern. Die Originaldatei in derselben Kampagne erneut laden und den Bereich neu schneiden. Passende Whisper-Transkripte kommen aus dem Cache, die neue Prüfung läuft dabei vollständig. Ohne Original bleibt die Prüfung der vorhandenen MP4 mit dem Abnahmelauf.
+
 ## Abnahme unter Windows
 
 Die Entwicklung lief unter Linux. Diese Punkte sind dort nicht prüfbar und stehen unter Windows noch aus.
@@ -289,7 +344,10 @@ Die Entwicklung lief unter Linux. Diese Punkte sind dort nicht prüfbar und steh
 | `Start-Studio.cmd` in neuer und vorhandener Umgebung | Installation läuft durch, Browser öffnet sich. Ein zweiter Start meldet „Das Studio läuft bereits" |
 | Update mit vorhandener `state.json` | Alte Clips, Profile und Uploads sind sichtbar, die Sicherung liegt in `sicherungen` |
 | Testclip ohne Internet | Vorschau mit Bild, Ton und Untertiteln |
-| Werbehinweis mit Windows-Stimme | Deutsch und Englisch hörbar, eigene WAV hat Vorrang |
+| Werbehinweis mit Windows-Stimme | Deutsch und Englisch hörbar, eigene WAV hat Vorrang. Die Länge der SAPI-Ausgabe wird gemessen, die Ansage liegt in einer hörbaren Pause oder im Vorlauf |
+| Zweite Erkennung mit dem installierten Whisper-Modell | Ein doppelter Anlauf und ein kurzer Zwischenruf einer echten Aufnahme erscheinen als Vorschlag oder ergänzter Untertitel. Die Tests stellen die Erkennung unter Linux mit erzeugten Tönen nach |
+| Abnahmelauf mit Pfaden mit Leerzeichen auf einem zweiten Laufwerk | Bericht entsteht am angegebenen Ort, der alte Export endet mit „Fehler wie erwartet erkannt“ |
+| Neuer 20VC-Export aus dem Original | Vergleichslauf ohne „fehlgeschlagen“, danach vollständig anhören und ansehen |
 | Schlüssel speichern, Studio neu starten, löschen | Anzeige „gespeichert", nach dem Löschen fehlt `openai.dpapi`, die Konten bleiben verbunden |
 | Speichern unter …, Originaldatei erneut auswählen | Falsche Datei wird abgelehnt, die richtige setzt den Auftrag fort |
 | Videoordner auf anderes Laufwerk, Laufwerk trennen | Eigene Meldung für fehlendes Laufwerk, keine Dateien gelöscht |

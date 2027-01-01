@@ -198,7 +198,8 @@ def test_cut_in_the_middle_moves_everything_behind_it(tmp_path, monkeypatch, off
     a, b = next(
         (a, b) for a, b, t in ocr.spans(folder / "captions.ass") if "DANACH" in t
     )
-    assert a <= after["Danach"] < b < before["Danach"]
+    # The subtitle format holds hundredths, so the line may start a few thousandths late.
+    assert a - 0.006 <= after["Danach"] < b < before["Danach"]
 
 
 def test_cancelled_order_continues_later(tmp_path, monkeypatch, offline):

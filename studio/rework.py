@@ -5,6 +5,7 @@ folder. Every correction is rendered from these two files, so neither the
 original recording nor another Whisper run is needed.
 """
 
+import hashlib
 import json
 import re
 import unicodedata
@@ -52,6 +53,14 @@ class Shot(BaseModel):
 def plain(token):
     text = unicodedata.normalize("NFKC", token).casefold().replace("’", "'")
     return re.sub(r"[^\w$€£%']", "", text)
+
+
+def figure(token):
+    """`plain`, but a point or comma inside a figure stays: 1.5 is not 15."""
+    kept = re.sub(
+        r"(?<=\d)[.,](?=\d)", lambda m: "_p_" if m[0] == "." else "_c_", token
+    )
+    return plain(kept).replace("_p_", ".").replace("_c_", ",")
 
 
 def load(folder):
@@ -134,10 +143,14 @@ def moved(t, parts):
     return sum(min(max(t - a, 0.0), b - a) for a, b in parts)
 
 
-def unmoved(t, parts):
-    """Inverse of `moved`: position in the uncut scene for a position in the clip."""
+def unmoved(t, parts, end=False):
+    """Inverse of `moved`: position in the uncut scene for a position in the clip.
+
+    The picture at a joint is the first one of the part that follows. The end of a
+    passage at a joint is the last moment of the part before it.
+    """
     for a, b in parts:
-        if t <= b - a:
+        if t < b - a - 1e-9 or (end and t <= b - a + 1e-9):
             return a + max(0.0, t)
         t -= b - a
     return parts[-1][1] if parts else 0.0
@@ -189,6 +202,48 @@ def length(edit):
     return sum(b - a for a, b in keep(edit["duration"], active_cuts(edit)))
 
 
+PLAN = 1
+
+
+def plan(edit, lead=0.0):
+    """The one cut list of a version.
+
+    Picture, sound, word times, captions, zooms, the notice and every later check
+    read the same parts and the same lead. Whole frames only, so nothing drifts.
+    """
+    parts = keep(edit["duration"], active_cuts(edit))
+    frames = [(round(a * FPS), round(b * FPS)) for a, b in parts]
+    at = 0
+    for a, b in frames:
+        if a < at or b <= a:
+            raise Problem("Schnittliste fehlerhaft: Teile überlappen oder sind leer.")
+        at = b
+    body = {
+        "version": PLAN,
+        "fps": FPS,
+        "lead": round(lead * FPS),
+        "frames": [list(f) for f in frames],
+    }
+    body["id"] = hashlib.sha256(json.dumps(body, sort_keys=True).encode()).hexdigest()[
+        :16
+    ]
+    return body
+
+
+def parts_of(plan):
+    return [(a / plan["fps"], b / plan["fps"]) for a, b in plan["frames"]]
+
+
+def place(t, plan):
+    """Scene time to time in the finished clip."""
+    return moved(t, parts_of(plan)) + plan["lead"] / plan["fps"]
+
+
+def origin(t, plan, end=False):
+    """Time in the finished clip back to the scene. `end`: `t` closes a passage."""
+    return unmoved(t - plan["lead"] / plan["fps"], parts_of(plan), end)
+
+
 # --- suggestions --------------------------------------------------------------
 
 
@@ -205,33 +260,70 @@ def _entry(kind, start, end, text, reason, clear):
     }
 
 
+CURRENCY = {"dollar", "dollars", "euro", "euros", "usd", "eur", "bucks"}
+
+
 def _tokens(words):
-    """Grouped amounts such as „$4 million“ count as several spoken words."""
-    out = []
+    """(first word, token, last word). „ten thousand“ and „$10,000“ are the same amount."""
+    from . import claims
+
+    flat = []
     for i, word in enumerate(words):
-        out.extend((i, t) for t in (plain(p) for p in word["w"].split()) if t)
+        flat.extend((i, t) for t in (figure(p) for p in word["w"].split()) if t)
+    out, k = [], 0
+    while k < len(flat):
+        i, token = flat[k]
+        bare = token.strip("$€£%'")
+        value = claims.parse(bare) if bare else None
+        pronoun = bare in ("one", "eins", "null", "zero")
+        if value is None and bare in claims.ONES:
+            value = float(claims.ONES[bare])
+        j = k + 1
+        while (
+            value is not None
+            and j < len(flat)
+            and flat[j][1] in claims.SCALES
+            and len(flat[j][1]) > 2
+        ):
+            value *= claims.SCALES[flat[j][1]]
+            j += 1
+        if value is None or (pronoun and j == k + 1):
+            out.append((i, token, i))
+            k += 1
+            continue
+        out.append((i, f"#{value:g}", flat[j - 1][0]))
+        k = j
     return out
 
 
-def repetitions(words):
-    """Repeated starts. Never removes a self-correction or the qualifier of an amount."""
+def _amount(token):
+    return token.startswith("#") and float(token[1:]) >= 100
+
+
+def repetitions(words, turns=()):
+    """Repeated starts. Never removes a self-correction or the qualifier of an amount.
+
+    Only a plain false start is `clear`. An amount, a change of speaker or words that
+    only a second recognition found make it a suggestion a person compares.
+    """
     tokens = _tokens(words)
     result, i = [], 0
     while i < len(tokens):
         found = None
-        for n in range(min(8, (len(tokens) - i) // 2), 1, -1):
-            first = [t for _, t in tokens[i : i + n]]
+        low = 0 if _amount(tokens[i][1]) else 1
+        for n in range(min(8, (len(tokens) - i) // 2), low, -1):
+            first = [t for _, t, _ in tokens[i : i + n]]
             for gap in range(4):
                 j = i + n + gap
-                if [t for _, t in tokens[j : j + n]] != first:
+                if [t for _, t, _ in tokens[j : j + n]] != first:
                     continue
-                between = [t for _, t in tokens[i + n : j]]
+                between = [t for _, t, _ in tokens[i + n : j]]
                 a, b = tokens[i][0], tokens[j][0]
-                last, final = tokens[i + n - 1][0], tokens[j + n - 1][0]
+                last, final = tokens[i + n - 1][2], tokens[j + n - 1][2]
                 # Only cut between whole caption words.
-                if last >= b or (i and tokens[i - 1][0] == a):
+                if last >= b or (i and tokens[i - 1][2] == a):
                     continue
-                if b and tokens[j - 1][0] == b:
+                if b and tokens[j - 1][2] == b:
                     continue
                 qualifier = any(t in QUALIFIERS for t in between)
                 if not all(t in FILLERS or t in QUALIFIERS for t in between):
@@ -247,9 +339,16 @@ def repetitions(words):
             continue
         n, a, b, last, final, between, qualifier, first, j = found
         before = tokens[i - 1][1] if i else ""
-        number = any(NUMBER_WORDS.search(t) for t in first)
+        after = tokens[j + n][1] if j + n < len(tokens) else ""
+        number = any(t.startswith("#") or NUMBER_WORDS.search(t) for t in first)
+        # „it's definitely over … over $10,000“: the limit belongs to the amount behind it.
+        number = number or (first[-1] in QUALIFIERS and after.startswith("#"))
         ended = re.search(r"[.,!?;:]$", words[last]["w"])
         keep_first = before in QUALIFIERS and not qualifier
+        turn = any(words[last]["e"] - 0.2 <= t <= words[b]["s"] + 0.2 for t in turns)
+        unsure = any(
+            w.get("recovered") or w.get("retimed") for w in words[a : final + 1]
+        )
         if keep_first:
             start, end = words[last]["e"] + 0.02, words[final]["e"] + 0.02
         else:
@@ -259,26 +358,55 @@ def repetitions(words):
             end = words[b]["s"] - MARGIN
             if qualifier:
                 # Keep the later phrase together with its qualifier.
-                q = next(i2 for i2, t in tokens[i + n : j] if t in QUALIFIERS)
+                q = next(i2 for i2, t, _ in tokens[i + n : j] if t in QUALIFIERS)
                 end = words[q]["s"] - MARGIN
         if end - start > 0.1:
-            clear = n >= 3 and not number and not ended and not keep_first
-            phrase = " ".join(w["w"] for w in words[a : last + 1])
-            result.append(
-                _entry(
-                    "repeat",
-                    max(0, start),
-                    end,
-                    phrase,
-                    f"„{phrase}“ wird zweimal angesetzt."
-                    + (
-                        f" Der Zusatz „{before}“ bleibt erhalten." if keep_first else ""
-                    ),
-                    clear,
-                )
+            clear = (
+                n >= 3
+                and not number
+                and not ended
+                and not keep_first
+                and not turn
+                and not unsure
             )
+            phrase = " ".join(w["w"] for w in words[a : last + 1])
+            reason = f"„{phrase}“ wird zweimal angesetzt."
+            if keep_first:
+                reason += f" Der Zusatz „{before}“ bleibt erhalten."
+            if turn:
+                reason += " Dazwischen wechselt der Sprecher."
+            if unsure:
+                reason += " Ein Anlauf stammt aus der zweiten Erkennung."
+            result.append(_entry("repeat", max(0, start), end, phrase, reason, clear))
         i = j
     return result
+
+
+OPENERS = {"and", "but", "so", "because", "or", "und", "aber", "also", "weil", "oder"}
+
+
+def lead_in(words, begin=0.0, low=0.0, duration=0.0):
+    """A first sentence that hangs on the one before. Offered, never applied alone."""
+    rest = [w for w in words if w["s"] >= begin - 0.05]
+    if len(rest) < 8 or plain(rest[0]["w"]) not in OPENERS:
+        return None
+    for i, word in enumerate(rest[:14]):
+        if not re.search(r"[.!?]$", word["w"]) or i + 1 >= len(rest):
+            continue
+        end = rest[i + 1]["s"] - MARGIN
+        if end - begin > 6 or duration - end < low or end - word["e"] < 0:
+            return None
+        text = " ".join(w["w"] for w in rest[: i + 1])
+        return _entry(
+            "start",
+            begin,
+            end,
+            text,
+            f"Der Clip beginnt mit „{text[:60]}“ und hängt am Satz davor. "
+            f"Danach folgt „{' '.join(w['w'] for w in rest[i + 1 : i + 5])} …“.",
+            False,
+        )
+    return None
 
 
 def pauses(words, duration, heard):
@@ -321,16 +449,41 @@ def uncaptioned(words, duration, heard, limit=0.3):
 
 
 def listen(path):
-    """Passages with a voice that is about as loud as the conversation."""
+    """Passages with a voice that is about as loud as the conversation.
+
+    The speech detector misses short exclamations such as a single „Wow“. Sound that
+    is as loud as the talking therefore counts as audible too. Whether it is a word
+    is decided by a recognition of that passage or by a person, never assumed.
+    """
     sound = tighten._sound(path)
     spans = tighten.voices(sound)
-    return tighten.heard(sound, spans) if spans else []
+    if not spans:
+        return []
+    found = tighten.heard(sound, spans)
+    loud = [
+        p for p in tighten.loud_parts(sound, found or spans, 6.0) if p[1] - p[0] >= 0.25
+    ]
+    return tighten._merge([*found, *loud], 0.0)
 
 
-def suggest(words, duration, heard, low, rap=False, auto=True):
+def suggest(
+    words, duration, heard, low, rap=False, auto=True, *, turns=(), extra=(), snap=None
+):
+    """`snap` moves a border to the nearest quiet moment of the sound, if there is one."""
     if rap:
         return []
-    found = repetitions(words) + pauses(words, duration, heard)
+    found = [*extra, *repetitions(words, turns), *pauses(words, duration, heard)]
+    if snap:
+        for item in found:
+            if item["kind"] == "repeat":
+                a, b = snap(item["start"]), snap(item["end"])
+                # A border never moves into a neighbouring caption word.
+                if b - a > 0.1 and not any(
+                    min(w["e"], b) - max(w["s"], a) > 0.02
+                    and not item["start"] - 0.01 <= (w["s"] + w["e"]) / 2 <= item["end"]
+                    for w in words
+                ):
+                    item.update(start=round(max(0.0, a), 3), end=round(b, 3))
     found.sort(key=lambda s: s["start"])
     clean, left = [], duration
     for item in found:

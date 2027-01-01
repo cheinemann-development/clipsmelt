@@ -532,6 +532,9 @@ class Studio(Flow):
             folder, text, base.name, (job.get("layout") or {}).get("hook", 350)
         )
         updates.setdefault("hook_source", "Manuell" if text else "")
+        if not inner:
+            # A hook set by a person replaces any earlier automatic decision.
+            updates.setdefault("hook_rejected", None)
         if job.get("audit_required"):
             self.progress("Gerenderte MP4 prüfen")
             updates["audit"] = quality.audit(
@@ -569,8 +572,22 @@ class Studio(Flow):
             hook_error="",
             hook_source=label,
         )
+        hook = data["draft"]["hook"]
+        data["hook_rejected"] = None
+        doubts = polish.hook_check(hook, job.get("text", "")) if hook else []
+        if doubts:
+            # An incomplete proposal must not displace an opening the clip proves.
+            spare = polish.fallback(job)
+            if spare != hook and not polish.hook_check(spare, job.get("text", "")):
+                data["hook_rejected"] = {
+                    "text": hook,
+                    "source": label,
+                    "reasons": [polish.REASONS[d["reason"]] for d in doubts],
+                }
+                data["hook_source"] = "Lokaler Ersatz · Vorschlag verworfen"
+                hook = spare
         try:
-            self.change_hook(job, data["draft"]["hook"], inner=inner, **data)
+            self.change_hook(job, hook, inner=inner, **data)
         except Problem as exc:
             data["hook_error"] = str(exc)
             self.save(job, **data)

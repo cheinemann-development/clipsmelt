@@ -350,24 +350,26 @@
 <img v-if="picture===f.id" :src="'/frame/'+job.id+'/'+f.start_ms+'?v='+job.fingerprint" :alt="'Einzelbild bei '+stampOf(f.t)">
 <div class="chips"><button type="button" class="link" @click="seek(f.t-1,true)">Stelle abspielen</button><button type="button" class="link" @click="picture=picture===f.id?'':f.id">{{picture===f.id?'Bild ausblenden':'Bild zeigen'}}</button>
 <button v-if="f.kind==='fix'" type="button" class="link" :disabled="busy" @click="edit('fix',{ids:[f.ref]})">Zurücknehmen</button>
-<button v-if="f.kind==='voice'" type="button" class="link" :disabled="busy" @click="edit('relisten',{finding:f.id})">Stelle erneut erkennen</button>
-<button v-if="f.kind==='voice'&&job.heard_again?.finding===f.id&&job.heard_again.words.length" type="button" class="link" @click="takeHeard">„{{job.heard_again.words.map(w=>w.w).join(' ')}}“ übernehmen</button>
+<button v-if="f.kind==='voice'||f.kind==='double'" type="button" class="link" :disabled="busy" @click="edit('relisten',{finding:f.id})">Stelle erneut erkennen</button>
+<button v-if="(f.kind==='voice'||f.kind==='double')&&job.heard_again?.finding===f.id&&job.heard_again.words.length" type="button" class="link" @click="takeHeard">„{{job.heard_again.words.map(w=>w.w).join(' ')}}“ übernehmen</button>
 <template v-if="f.kind==='brand'"><button type="button" class="link" :disabled="busy" @click="edit('fix_brand',{finding:f.id})">Schreibweise übernehmen</button><button v-if="batch.length>1" type="button" class="link" :disabled="busy" @click="edit('fix_brand',{finding:f.id,batch:true})">Im ganzen Stapel übernehmen</button></template>
-<button v-if="f.kind==='voice'" type="button" class="link" @click="addWord(f.t,f.until)">Untertitel ergänzen</button>
-<button v-if="f.kind==='repeat'" type="button" class="link" :disabled="busy" @click="compare([f.suggestion])">Kürzung vergleichen</button>
+<button v-if="f.kind==='voice'||f.kind==='double'" type="button" class="link" @click="addWord(f.t,f.until)">Untertitel ergänzen</button>
+<button v-if="f.kind==='sync'||f.kind==='speech'" type="button" class="link" @click="showWord(f.t)">Wort und Zeiten bearbeiten</button>
+<button v-if="f.suggestion" type="button" class="link" :disabled="busy" @click="compare([f.suggestion])">Kürzung vergleichen</button>
 <button v-if="f.level==='check'" type="button" class="link" @click="confirmFinding(f)">{{job.seen?.[f.id]?'Wieder öffnen':'Geprüft, in Ordnung'}}</button></div></div>
 <button v-if="job.findings?.filter(f=>f.kind==='fix').length>1" type="button" class="link" :disabled="busy" @click="edit('fix',{ids:job.findings.filter(f=>f.kind==='fix').map(f=>f.ref)})">Alle automatischen Schreibweisen zurücknehmen</button>
 <p v-if="!openPoints(job).length&&!checks.length">✓ Technik, lesbarer Text, Namen und Pflichtangaben geprüft. Herkunft und Aussage bestätigst du bei der Freigabe.</p>
 </section>
 
 <details class="panel" v-if="job.scene" :open="!!caption" @toggle="$event.target.open&&!caption&&loadCaptions()"><summary><h2>Untertitel</h2></summary>
-<p>Ein Klick auf die Zeit spielt das Wort ab. Die Änderung wird ohne erneute Spracherkennung gerendert.</p>
-<div v-if="caption" class="words"><span v-for="(w,i) in caption" :key="i" class="word" :class="{now:playhead>=clipTime(w.s)&&playhead<clipTime(w.e)}"><button type="button" @click="seek(clipTime(w.s)-0.2,true)">{{num(clipTime(w.s))}}</button><input :aria-label="'Wort '+(i+1)" v-model="w.w" :size="Math.max(3,w.w.length)"><button type="button" aria-label="Wort entfernen" @click="caption.splice(i,1)">×</button></span></div>
+<p>Ein Klick auf die Zeit spielt das Wort ab, „↔“ öffnet Beginn und Ende. Die Änderung wird ohne erneute Spracherkennung gerendert.</p>
+<div v-if="caption" class="words"><span v-for="(w,i) in caption" :key="i" class="word" :class="{now:playhead>=clipTime(w.s)&&playhead<clipTime(w.e),picked:wordAt===i}"><button type="button" @click="seek(clipTime(w.s)-0.2,true)">{{num(clipTime(w.s))}}</button><input :aria-label="'Wort '+(i+1)" v-model="w.w" :size="Math.max(3,w.w.length)"><button type="button" :aria-label="'Beginn und Ende von Wort '+(i+1)+' ändern'" @click="wordAt=wordAt===i?-1:i">↔</button><button type="button" aria-label="Wort entfernen" @click="caption.splice(i,1);wordAt=-1">×</button></span></div>
+<div v-if="caption&&caption[wordAt]" class="fields"><small>„{{caption[wordAt].w||'neues Wort'}}“ · Die Zeiten bleiben zwischen dem Wort davor und dem Wort danach.</small><label>Beginn im Clip (s)<input type="number" step="0.05" min="0" :value="clipTime(caption[wordAt].s).toFixed(2)" @change="setTime('s',$event.target.value)"></label><label>Ende im Clip (s)<input type="number" step="0.05" min="0" :value="clipTime(caption[wordAt].e).toFixed(2)" @change="setTime('e',$event.target.value)"></label></div>
 <div class="chips" v-if="caption"><button type="button" @click="addWord(playhead,playhead+0.4)">+ Wort an der aktuellen Stelle</button><button type="button" class="primary" :disabled="busy||!captionChanged" @click="edit('captions',{words:caption.filter(w=>w.w.trim())});caption=null">Untertitel rendern</button><button type="button" class="link" @click="loadCaptions">Zurücksetzen</button></div></details>
 
 <details class="panel" v-if="job.suggestions?.length"><summary><h2>Schnitt · {{job.suggestions.length}} Vorschläge</h2></summary>
 <p>Eindeutige Fehlstarts sind bereits entfernt. Alles andere entscheidest du im Vergleich.</p>
-<div v-for="c in job.suggestions" :key="c.id" class="finding"><label class="check"><input type="checkbox" :value="c.id" v-model="cutChoice"><span><strong>{{c.kind==='pause'?'Pause':'Wiederholung'}} · {{num(c.end-c.start)}} s kürzen</strong><br>{{c.reason}}</span></label><button type="button" class="link" v-if="!c.applied" @click="seek(clipTime(c.start)-0.8,true)">Stelle abspielen</button></div>
+<div v-for="c in job.suggestions" :key="c.id" class="finding"><label class="check"><input type="checkbox" :value="c.id" v-model="cutChoice"><span><strong>{{({pause:'Pause',start:'Anfang'})[c.kind]||'Wiederholung'}} · {{num(c.end-c.start)}} s kürzen</strong><br>{{c.reason}}</span></label><button type="button" class="link" v-if="!c.applied" @click="seek(clipTime(c.start)-0.8,true)">Stelle abspielen</button></div>
 <div class="chips"><button type="button" :disabled="busy||!cutsChanged" @click="edit('variant',{cuts:cutChoice})">Vergleichsfassung erstellen</button><button type="button" class="primary" :disabled="busy||!cutsChanged" @click="edit('cuts',{cuts:cutChoice})">Auswahl übernehmen</button></div></details>
 
 <details class="panel" v-if="job.scene&&job.range"><summary><h2>Anfang und Ende</h2></summary>

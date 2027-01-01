@@ -1,0 +1,18 @@
+{
+ "schema_version": 1,
+ "note": "Maschinenlesbare Sollzustände zu den Prüfungen eines Abnahmekatalogs. Keine Messwerte, keine Zeitpunkte, keine Dateinamen und keine Medien. Der Katalog selbst (mit den Anmerkungen eines Menschen) wird beim Lauf übergeben und erst nach der Messung verglichen.",
+ "checks": {
+  "start": [{"kind": "clean_start"}],
+  "hook": [{"kind": "hook", "amount": 4000000, "limit": true, "period": "month"}],
+  "brand": [{"kind": "text", "term": "Higgsfield"}],
+  "amount": [{"kind": "said_once", "phrase": "over 10000", "with": ["month"]}],
+  "notice": [{"kind": "notice"}],
+  "framing": [{"kind": "faces"}],
+  "total": [{"kind": "said_once", "phrase": "over 4 million", "with": ["month"]}],
+  "reaction": [{"kind": "reaction", "word": "wow"}],
+  "wow": [{"kind": "interjection", "word": "wow", "apart_from": "how"}],
+  "people": [{"kind": "said_once", "phrase": "close to 400 people"}],
+  "closing": [{"kind": "said_once", "phrase": "definitely over", "then": "over 10000 per person", "until_end": true}],
+  "overlays": [{"kind": "overlays", "label": "paid promotion", "logo_text": ["Higgsfield", "20VC"]}]
+ }
+}

@@ -4,6 +4,7 @@ Every clip is rendered from its own scene.mp4, so corrections never need the
 original recording again.
 """
 
+import math
 import os
 import re
 import shutil
@@ -12,7 +13,7 @@ import sys
 import textwrap
 import uuid
 from bisect import bisect_right
-from contextlib import suppress
+from contextlib import contextmanager, suppress
 
 import httpx
 
@@ -23,6 +24,7 @@ from . import (
     briefing,
     disclosure,
     editorial,
+    hearing,
     layout,
     polish,
     rework,
@@ -593,17 +595,150 @@ def sound_clip(source, start, end):
     ).stdout
 
 
+_models = None
+
+
+@contextmanager
+def one_model():
+    """Several short recognitions in a row load the speech model only once."""
+    global _models
+    outer, _models = _models, {} if _models is None else _models
+    try:
+        yield
+    finally:
+        _models = outer
+
+
 def hear(scene, start, end, job):
     """Local recognition of a short range. Word times are measured, not guessed."""
     result = transcribe.transcribe(
         scene, model_size=job.get("whisper"), language=job.get("language") or None, vad=False, focus_mix=False,
-        allow_fallback=True, log=lambda _: None, window=(start, end), models={},
+        allow_fallback=True, log=lambda _: None, window=(start, end),
+        models={} if _models is None else _models,
     )  # fmt: skip
     words = [
         dict(w, s=round(start + w["s"], 3), e=round(start + w["e"], 3))
         for w in repair_timing(result["words"], end - start)
     ]
     return words, result["model"]
+
+
+SILENT = (transcribe.TranscriptionUnavailable, OSError, ValueError, RuntimeError)
+
+
+def hear_all(path, job):
+    """The finished sound, recognised passage by passage.
+
+    One pass over the whole clip would smooth a repeated start away, exactly the
+    fault this check has to find. Raises when no local speech model is available.
+    """
+    try:
+        spans = rework.listen(path)
+    except (OSError, ValueError, ImportError):
+        spans = []
+    duration = ff.probe(path).duration
+    words, model = [], ""
+    with one_model():
+        for a, b in hearing.windows(spans, duration):
+            found, model = hear(path, a, b, job)
+            words += [w for w in found if a - 0.05 <= (w["s"] + w["e"]) / 2 <= b + 0.05]
+    return sorted(words, key=lambda w: w["s"]), model
+
+
+def second_pass(scene, words, heard, duration, job):
+    """Recognise suspicious passages again, each on its own.
+
+    Audible speech without a caption and caption words that span a silence are the
+    places where the first pass dropped a repeated start or a short reaction.
+    Returns the completed words, the added ones and a note for the check area.
+    """
+    flagged = hearing.stretched(words, heard)
+    spans = hearing.suspects(words, heard, duration)
+    if not spans:
+        return words, [], {}
+    found, model = [], ""
+    try:
+        with one_model():
+            for a, b in spans:
+                got, model = hear(scene, a, b, job)
+                got = [w for w in got if a <= (w["s"] + w["e"]) / 2 <= b]
+                found += polish.grouped(got, job)
+    except SILENT:
+        return (
+            words,
+            [],
+            {"spans": len(spans), "error": "Lokales Sprachmodell nicht verfügbar."},
+        )
+    rework.glossary(found, polish.terms(job), job.get("rules", {}).get("aliases", []))
+    merged, added = hearing.merge(words, found, flagged)
+    return merged, added, {"spans": len(spans), "model": model, "added": len(added)}
+
+
+def began_before(source, start, until, job):
+    """Whether a word that began before the scene is still spoken at its first picture.
+
+    Only the recording before the scene shows that. A recognition that finds no word
+    in the opening sound proves nothing: it loses a short reaction just as easily.
+    """
+    if source is None or start < 0.3:
+        return False
+    try:
+        got, _ = hear(source, max(0.0, start - 2.0), start + until, job)
+    except SILENT:
+        return False
+    # The one word at the first picture, with a clear part of it before the scene.
+    across = [w for w in got if w["e"] >= start + 0.08]
+    return len(across) == 1 and across[0]["s"] <= start - 0.12
+
+
+def opening_cut(scene, db, words, heard, duration, job, before=None):
+    """Sound of a word that began before the clip starts. Returns a cut entry or None.
+
+    `before` is the recording and the place of the scene in it. Without it, or without
+    a speech model, the cut stays a suggestion.
+    """
+    found = hearing.cut_in(db, hearing.talking(db, heard))
+    if not found:
+        return None
+    at, onset = found
+    covered = [w for w in words if w["s"] < at - 0.06]
+    free = not covered
+    if covered:
+        # Is the first caption word the sound before the break, or the one behind it?
+        try:
+            got, _ = hear(scene, max(0.0, at - 0.02), min(duration, at + 4.0), job)
+        except SILENT:
+            got = None
+        if got:
+            said = [hearing.key(w["w"]) for w in got[:2]]
+            have = [hearing.key(w["w"]) for w in words[:3]]
+            if said[0] == have[0] and (
+                len(said) < 2 or len(have) < 2 or said[1] == have[1]
+            ):
+                free = True
+                first = words[0]
+                first["s"] = round(
+                    max(at + 0.01, min(got[0]["s"], first["e"] - 0.08)), 3
+                )
+                first["e"] = round(max(first["e"], first["s"] + 0.08), 3)
+                first["retimed"] = True
+            elif len(have) > 1 and said[0] == have[1]:
+                return None
+    # A missing caption proves no remainder: a short reaction is lost just as easily.
+    sure = free and bool(before) and began_before(*before, at, job)
+    return rework._entry(
+        "start",
+        0.0,
+        at,
+        "Wortrest am Anfang",
+        f"Beim ersten Bild läuft bereits Ton, bis {at:.2f} s. "
+        + (
+            "Die Aufnahme davor zeigt: Das Wort begann vor dem Clip."
+            if sure
+            else "Ob das ein Wortrest ist, ließ sich nicht sicher erkennen. Anhören."
+        ),
+        sure,
+    )
 
 
 def extract(source, folder, start, end, name="scene.mp4"):
@@ -619,23 +754,39 @@ def extract(source, folder, start, end, name="scene.mp4"):
 
 
 def timeline(scene, out, parts, lead):
-    """Apply removed passages and an optional still opening for the spoken notice."""
-    graph, labels = [], ""
+    """Apply removed passages and an optional still opening for the spoken notice.
+
+    Picture and sound are cut by frame and sample numbers of the same cut list, so
+    they cannot drift apart however many passages are removed.
+    """
+    fps, rate = rework.FPS, 48000
+    per = rate // fps
+    n = len(parts)
+    graph = [
+        f"[0:v]fps={fps},split={n}" + "".join(f"[sv{i}]" for i in range(n)),
+        f"[0:a]aresample={rate},asplit={n}" + "".join(f"[sa{i}]" for i in range(n)),
+    ]
+    labels = ""
     for i, (a, b) in enumerate(parts):
-        graph.append(f"[0:v]trim={a:.4f}:{b:.4f},setpts=PTS-STARTPTS,fps=30[v{i}]")
+        first, last = round(a * fps), round(b * fps)
         graph.append(
-            f"[0:a]atrim={a:.4f}:{b:.4f},asetpts=PTS-STARTPTS,"
-            f"afade=t=in:d=0.012,afade=t=out:st={max(0, b - a - 0.012):.4f}:d=0.012[a{i}]"
+            f"[sv{i}]trim=start_frame={first}:end_frame={last},setpts=PTS-STARTPTS[v{i}]"
+        )
+        fade = max(0.0, (last - first) / fps - 0.012)
+        graph.append(
+            f"[sa{i}]atrim=start_sample={first * per}:end_sample={last * per},asetpts=PTS-STARTPTS,"
+            f"afade=t=in:d=0.012,afade=t=out:st={fade:.4f}:d=0.012[a{i}]"
         )
         labels += f"[v{i}][a{i}]"
     # Repeat the last picture briefly, so rounding never makes the picture end before the sound.
     graph.append(
-        f"{labels}concat=n={len(parts)}:v=1:a=1[vj][ac];"
+        f"{labels}concat=n={n}:v=1:a=1[vj][ac];"
         "[vj]tpad=stop_duration=0.2:stop_mode=clone[vc]"
     )
     if lead:
-        graph.append(f"[vc]tpad=start_duration={lead:.3f}:start_mode=clone[v]")
-        graph.append(f"[ac]adelay={round(lead * 1000)}:all=1[a]")
+        frames = round(lead * fps)
+        graph.append(f"[vc]tpad=start={frames}:start_mode=clone[v]")
+        graph.append(f"[ac]adelay={frames * per}S:all=1[a]")
     else:
         graph += ["[vc]null[v]", "[ac]anull[a]"]
     ff.ffmpeg(
@@ -678,6 +829,20 @@ def framing(scene, job, edit, info):
     )
 
 
+def still(scene, parts, words, at, length):
+    """Whether the cut sound is quiet from `at` for `length` seconds, measured by level."""
+    try:
+        db = hearing.envelope(hearing.samples(scene))
+    except (OSError, ValueError):
+        return False
+    level = hearing.talking(db, [(w["s"], w["e"]) for w in words])
+    moments = [
+        rework.unmoved(at + k * hearing.STEP, parts)
+        for k in range(int(length / hearing.STEP) + 1)
+    ]
+    return hearing.silent(db, level, moments)
+
+
 def compose(folder, job, edit, logo=None):
     """Render scene.mp4 and the edit decisions into folder/work. Nothing else is touched."""
     scene = folder / edit.get("scene_file", "scene.mp4")
@@ -686,33 +851,55 @@ def compose(folder, job, edit, logo=None):
     work.mkdir()
     info = ff.probe(scene)
     rf = framing(scene, job, edit, info)
-    parts = rework.keep(edit["duration"], rework.active_cuts(edit))
+    parts = rework.parts_of(rework.plan(edit))
     length = sum(b - a for a, b in parts)
     words = rework.move_words(edit["words"], parts)
     if not words:
         raise Problem("Nach dem Schnitt bleibt kein Untertitel übrig.")
+    # Audible voice on the cut conversation, with or without a caption.
+    speech = [
+        (rework.moved(a, parts), rework.moved(b, parts))
+        for a, b in edit.get("heard", [])
+    ]
+    speech = [(a, b) for a, b in speech if b - a > 0.05]
     sponsored = job["campaign"]["id"] != "local"
     voice = folder / "voice.wav"
     offset = lead = spoken = 0.0
-    covers = False
+    covers, conflict, said = False, None, (0.0, 0.0)
     if sponsored and voice.exists():
         spoken = ff.probe(voice).duration
         if not 0.25 < spoken < min(length, 10):
             raise Problem(
                 "Der gesprochene Werbehinweis muss kürzer als Clip und 10 Sekunden sein."
             )
-        if job.get("voice_source") == "Windows-Stimme":
-            gap = disclosure.placement(words, 0, length, spoken)
-            if gap is not None:
-                offset = gap
-            elif length + spoken + 0.12 <= job["high"]:
-                # Hold the first picture, then let the conversation start cleanly.
-                lead = round((spoken + 0.12) * 30) / 30
-            else:
-                covers = True
+        # The recording may open or close with silence. Only its sound needs room.
+        said = hearing.audible(voice) or (0.0, spoken)
+        need = said[1] - said[0]
+        # The sound of the recording cannot begin before its own opening silence is over.
+        gap = disclosure.placement(
+            words, 0, length, need, speech, hearing.SAFETY, hearing.SAFETY, said[0]
+        )
+        if gap is not None and not speech:
+            # Nothing was heard in this scene at all, so a gap between captions proves
+            # no pause. The level of the cut sound has to show it.
+            gap = gap if still(scene, parts, edit["words"], gap, need) else None
+        if gap is not None:
+            offset = round(gap - said[0], 3)
+        elif length + said[1] + 0.12 <= job["high"] and said[1] + 0.12 <= 9.9:
+            # Hold the first picture, then let the conversation start cleanly.
+            lead = math.ceil((said[1] + 0.12) * rework.FPS) / rework.FPS
         else:
-            covers = any(w["s"] < spoken for w in words)
-    cut = lead or parts != [(0.0, edit["duration"])]
+            covers = True
+            hit = next(
+                (
+                    (a, b)
+                    for a, b in sorted(speech + [(w["s"], w["e"]) for w in words])
+                    if b > said[0] and a < said[1]
+                ),
+                (said[0], said[1]),
+            )
+            conflict = [round(max(hit[0], said[0]), 2), round(min(hit[1], said[1]), 2)]
+    cut = bool(lead) or len(parts) != 1 or parts[0][0] > 0
     base = timeline(scene, work / "base.mp4", parts, lead) if cut else scene
     words = rework.move_words(edit["words"], parts, lead)
     if cut and rf.segments:
@@ -733,7 +920,8 @@ def compose(folder, job, edit, logo=None):
     out = render.render(
         base,
         0.0,
-        duration,
+        # Half a picture more, so reading by time never drops the last one of the cut list.
+        duration + (0.5 / rework.FPS if cut else 0.0),
         words,
         work,
         rf,
@@ -742,6 +930,7 @@ def compose(folder, job, edit, logo=None):
         {
             "required_on_screen_text": [label] if sponsored else [],
             "caption_words": 2,
+            "caption_sentences": True,
             "safe_layout": True,
             "caption_y": place["caption"],
             "caption_accent": "#B4FF67",
@@ -751,7 +940,7 @@ def compose(folder, job, edit, logo=None):
     )
     if spoken:
         quiet = (
-            f"volume=0.22:enable='between(t,{offset},{offset + spoken})'"
+            f"volume=0.22:enable='between(t,{offset + said[0]:.3f},{offset + said[1]:.3f})'"
             if not lead
             else "anull"
         )
@@ -807,6 +996,13 @@ def compose(folder, job, edit, logo=None):
         "voice_offset": offset,
         "voice_mixed": bool(spoken),
         "voice_covers": covers,
+        "voice_conflict": conflict,
+        "voice_span": [round(offset + said[0], 3), round(offset + said[1], 3)]
+        if spoken
+        else None,
+        # One cut list for picture, sound, words, zooms, notice and all checks.
+        "plan": rework.plan(edit, lead),
+        "voiced": [[round(a + lead, 2), round(b + lead, 2)] for a, b in speech],
     }
 
 
@@ -842,21 +1038,26 @@ def begin(source_folder, folder, job, clip, scene="scene.mp4"):
         heard = rework.listen(scene)
     except (OSError, ValueError, ImportError):
         heard = []
-    return {
+    first = [dict(w) for w in words]
+    rap = job.get("profile") == "rap"
+    # Delivered captions, songs and the demo are never completed or shortened here.
+    automatic = (
+        not job["demo"] and not rap and not (source_folder / "captions.srt").exists()
+    )
+    second, note, db = [], {}, None
+    if automatic:
+        with suppress(OSError, ValueError):
+            db = hearing.envelope(hearing.samples(scene))
+        if heard:
+            words, second, note = second_pass(scene, words, heard, duration, job)
+    edit = {
         "duration": duration,
-        "original": [dict(w) for w in words],
+        "original": first,
+        "second": second,
+        "listening": note,
         "words": words,
         "heard": [[round(a, 2), round(b, 2)] for a, b in heard],
-        "cuts": []
-        if job["demo"]
-        else rework.suggest(
-            words,
-            duration,
-            heard,
-            job["low"],
-            job.get("profile") == "rap",
-            job.get("auto_cut", True),
-        ),
+        "cuts": [],
         "shots": [],
         "auto": None,
         "after": clip.get("after", "") or (clip.get("context") or {}).get("after", ""),
@@ -864,6 +1065,45 @@ def begin(source_folder, folder, job, clip, scene="scene.mp4"):
         "offset": round(start, 3),
         "scene_file": name,
     }
+    if job["demo"]:
+        return edit
+    extra, turns = [], []
+    if automatic and db is not None and len(db):
+        head = opening_cut(
+            scene,
+            db,
+            words,
+            heard,
+            duration,
+            job,
+            (source_folder / "source.mp4", start),
+        )
+        if head:
+            extra.append(head)
+        late = rework.lead_in(words, head["end"] if head else 0.0, job["low"], duration)
+        if late:
+            extra.append(late)
+        if job.get("speaker_zoom"):
+            info = ff.probe(scene)
+            if info.width > info.height:
+                rf = framing(scene, job, edit, info)
+                turns = [
+                    (a[1] + b[0]) / 2
+                    for a, b in zip(rf.segments, rf.segments[1:], strict=False)
+                    if abs(a[2] - b[2]) > 0.15
+                ]
+    edit["cuts"] = rework.suggest(
+        words,
+        duration,
+        heard,
+        job["low"],
+        rap,
+        job.get("auto_cut", True),
+        turns=turns,
+        extra=extra,
+        snap=(lambda t: hearing.quiet(db, t)) if db is not None and len(db) else None,
+    )
+    return edit
 
 
 def render_clip(source_folder, folder, job, info, transcript, winner, ranker):

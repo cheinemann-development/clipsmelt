@@ -79,7 +79,7 @@ def numbers(text):
             before = set(tokens[max(0, i - 3) : i])
             limit = bool(before & LIMITS) or tokens[i - 1 if i else 0] in LIMITS
             raw = " ".join(text.split()[i:j])
-            found.append({"value": value, "limit": limit, "raw": raw})
+            found.append({"value": value, "limit": limit, "raw": raw, "at": (i, j)})
         i = j
     return found
 

@@ -442,14 +442,12 @@ class Work:
 
     def relisten(self, job, data):
         """Recognise one reported passage again. The result is only a suggestion."""
-        item = self.finding(job, data, "voice")
+        item = self.finding(job, data, ("voice", "double"))
         edit = rework.load(self.folder(job))
         scene = self.folder(job) / edit.get("scene_file", "scene.mp4")
-        parts = rework.keep(edit["duration"], rework.active_cuts(edit))
-        a = rework.unmoved(item["t"] - job.get("lead", 0), parts)
-        b = rework.unmoved(
-            item.get("until", item["t"] + 0.5) - job.get("lead", 0), parts
-        )
+        plan = rework.plan(edit, job.get("lead", 0))
+        a = rework.origin(item["t"], plan)
+        b = rework.origin(item.get("until", item["t"] + 0.5), plan, end=True)
         start, end = max(0.0, a - 0.4), min(edit["duration"], b + 0.4)
         self.progress("Stelle erneut anhören")
         with self.step(job, "listen"):
@@ -462,8 +460,11 @@ class Work:
             else:
                 words, model = media.hear(scene, start, end, job)
         taken = [(w["s"], w["e"]) for w in edit["words"]]
+        # A measured border may touch the neighbouring word, as the captions allow it.
         words = [
-            w for w in words if not any(s < w["e"] and w["s"] < e for s, e in taken)
+            w
+            for w in words
+            if not any(min(e, w["e"]) - max(s, w["s"]) > 0.02 for s, e in taken)
         ]
         result = {
             "finding": item["id"],
@@ -495,7 +496,8 @@ class Work:
             (
                 f
                 for f in job.get("findings", [])
-                if f["id"] == data.get("finding") and f["kind"] == kind
+                if f["id"] == data.get("finding")
+                and f["kind"] in ((kind,) if isinstance(kind, str) else kind)
             ),
             None,
         )

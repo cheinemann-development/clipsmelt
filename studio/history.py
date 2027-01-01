@@ -12,7 +12,12 @@ FIELDS = (
     "duration text timeline rendered_logo audit_required framing landscape layout lead voice_offset voice_mixed"
     " voice_covers uncaptioned words_low suggestions shots scene framed base export base_hash fingerprint hook"
     " hook_source audit corrections start rules brief_id logo prefix low high tags zooms range"
+    " voice_conflict voice_span plan voiced listening recovered hook_rejected"
 ).split()
+# State of one render. A version saved before these existed has to clear them.
+RENDERED = (
+    "voice_conflict voice_span plan voiced listening recovered hook_rejected".split()
+)
 OWN = re.compile(r"(?:clip|opening|scene)-[a-f0-9]{32}\.mp4|clip\.mp4|scene\.mp4")
 
 
@@ -96,4 +101,4 @@ def restore(folder, row):
     temp.replace(folder / "captions.ass")
     rework.store(folder, body["edit"])
     # Fields that only exist in the newer version must not survive the step back.
-    return {k: job.get(k) for k in FIELDS if k in job}
+    return {k: job.get(k) for k in FIELDS if k in job or k in RENDERED}

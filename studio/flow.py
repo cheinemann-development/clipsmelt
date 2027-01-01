@@ -268,11 +268,12 @@ class Flow(Work):
         return path
 
     def derive(self, edit, lead):
-        """Map observations from the scene to the finished clip."""
-        parts = rework.keep(edit["duration"], rework.active_cuts(edit))
+        """Map observations from the scene to the finished clip, all by the same cut list."""
+        plan = rework.plan(edit, lead)
+        parts = rework.parts_of(plan)
         words = rework.move_words(edit["words"], parts, lead)
         heard = [
-            (rework.moved(a, parts) + lead, rework.moved(b, parts) + lead)
+            (rework.place(a, plan), rework.place(b, plan))
             for a, b in edit.get("heard", [])
         ]
         length = sum(b - a for a, b in parts) + lead
@@ -287,6 +288,10 @@ class Flow(Work):
             "shots": edit.get("shots", []),
             "scene": edit["duration"],
             "framed": [list(s) for s in (edit.get("auto") or {}).get("segments", [])],
+            "listening": edit.get("listening") or {},
+            "recovered": [
+                {"t": w["s"], "w": w["w"]} for w in words if w.get("recovered")
+            ],
         }
 
     def rerender(self, job, edit, *, reason="Korrektur", **updates):
@@ -343,6 +348,14 @@ class Flow(Work):
         edit["words"] = self.keep_confidence(
             rework.words_from(data.get("words"), edit["duration"]), edit["words"]
         )
+        if job.get("profile") != "rap":
+            # Words a person added can show a second start. It is offered, never cut alone.
+            for item in rework.repetitions(edit["words"]):
+                if not any(
+                    item["start"] < c["end"] and c["start"] < item["end"]
+                    for c in edit["cuts"]
+                ):
+                    edit["cuts"].append(dict(item, clear=False))
         self.rerender(job, edit, reason="Untertitel geändert")
 
     def keep_confidence(self, words, previous):
@@ -862,6 +875,21 @@ class Flow(Work):
             reasons.append(f"Ausnahmebegriff „{hit}“ kommt vor.")
         if not job.get("voice_mixed"):
             reasons.append("Gesprochener Werbehinweis ist nicht nachgewiesen.")
+        notice = (job.get("audit") or {}).get("notice")
+        if job.get("voice_covers") or notice in ("covered", "late"):
+            # Confirming the finding does not make the notice audible for a machine.
+            at = (job.get("audit") or {}).get("notice_at") or job.get("voice_conflict")
+            reasons.append(
+                "Werbehinweis liegt nicht frei"
+                + (f" ({at[0]:.2f}–{at[1]:.2f} s)" if at else "")
+                + ". Freigabe nur von Hand."
+            )
+        speech = (job.get("audit") or {}).get("speech") or {}
+        # A differing small word is a question for a person, confirmed like any other finding.
+        if speech.get("open") or any(
+            i["kind"] != "wording" for i in speech.get("issues") or []
+        ):
+            reasons.append("Ton und Untertitel sind nicht als übereinstimmend belegt.")
         review = job.get("copy_review") or {}
         verdict = review.get("verdict")
         if not self.reviewed(job) or not verdict:
