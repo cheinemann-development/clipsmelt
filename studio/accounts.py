@@ -23,6 +23,14 @@ class Problem(Exception):
     """Safe message for the local UI."""
 
 
+class Refused(Problem):
+    """The provider answered and gave a reason. Nothing was created."""
+
+    def __init__(self, message, code=""):
+        super().__init__(message)
+        self.code = code
+
+
 class Vault:
     def __init__(self, root):
         self.root = root
@@ -133,8 +141,16 @@ async def creator(vault):
 async def call(session, name, intent, **args):
     reply = await session.call_tool(name, {"intent": intent, **args})
     if reply.isError:
-        raise Problem(
-            f"Content Rewards hat {name} abgelehnt. Zugriff und Kampagnenregeln prüfen."
+        code = detail = ""
+        try:
+            error = json.loads(reply.content[0].text)
+            code, detail = str(error["code"]), " ".join(str(error["detail"]).split())
+        except (AttributeError, IndexError, KeyError, TypeError, ValueError):
+            pass
+        raise Refused(
+            f"Content Rewards hat {name} abgelehnt. "
+            + (detail[:300] or "Zugriff und Kampagnenregeln prüfen."),
+            code,
         )
     data = reply.structuredContent
     if data is None and reply.content:
@@ -179,6 +195,41 @@ async def available(session):
         seen.add(cursor)
 
 
+def amount(value):
+    if (
+        isinstance(value, dict)
+        and isinstance(value.get("value"), (int, float))
+        and isinstance(value.get("currency"), str)
+    ):
+        return {"value": value["value"], "currency": value["currency"]}
+    return None
+
+
+def terms_of(platform):
+    """Cap, minimum and country rates as documented in the campaign object.
+
+    The API has no remaining budget and no end date, so both stay unknown.
+    """
+    result = {}
+    for key, name in (("cap", "max_payout"), ("least", "min_payout")):
+        value = amount(platform.get(name))
+        if value:
+            result[key] = value
+    rates = platform.get("country_rates")
+    if isinstance(rates, dict):
+        groups = [
+            {"countries": list(g["countries"]), "rate": amount(g.get("rate"))}
+            for g in rates.get("groups") or []
+            if amount(g.get("rate"))
+        ]
+        if groups:
+            result["country_rates"] = {
+                "groups": groups,
+                "other": amount(rates.get("other_countries")),
+            }
+    return result
+
+
 async def campaigns(session):
     result = []
     async for item in pages(
@@ -196,6 +247,7 @@ async def campaigns(session):
                     "rate": yt.get("rate"),
                     "kind": item["type"],
                     "minimum": yt.get("min_views"),
+                    **terms_of(yt),
                 }
             )
 
@@ -207,7 +259,8 @@ async def campaigns(session):
     return sorted(result, key=key)
 
 
-async def payouts(session):
+async def payouts(session, booked=None):
+    """Totals per currency. `booked` collects amounts that name a submission."""
     totals = {}
     async for item in pages(
         session,
@@ -220,6 +273,14 @@ async def payouts(session):
             totals.setdefault(m["currency"], {"paid": 0, "pending": 0})[status] += m[
                 "value"
             ]
+            receipt = item.get("submission")
+            if booked is not None and isinstance(receipt, str):
+                # „paid“ reached the creator balance. Later cycles can still be pending.
+                entry = booked.setdefault(
+                    receipt, {"paid": 0, "pending": 0, "currency": m["currency"]}
+                )
+                if entry["currency"] == m["currency"]:
+                    entry[status] += m["value"]
     return totals
 
 
@@ -250,13 +311,22 @@ async def submission(session, job):
         or job.get("receipt", receipt) != receipt
     ):
         raise Problem("Keine passende Einreichungs-ID. Status im Creator-Konto prüfen.")
-    return {
+    result = {
         "receipt": receipt,
         "review": "deleted" if answer.get("deleted") else answer["status"],
     }
+    if answer.get("flagged"):
+        # While a flag is open nothing more is paid, whatever the review says.
+        result["review"] = "flagged"
+    comment = answer.get("review_comment")
+    result["review_reason"] = comment.strip()[:600] if isinstance(comment, str) else ""
+    return result
 
 
-def connect_youtube(vault, progress):
+ANALYTICS = "https://www.googleapis.com/auth/yt-analytics.readonly"
+
+
+def connect_youtube(vault, progress, analytics=False):
     from google_auth_oauthlib.flow import InstalledAppFlow
     from googleapiclient.discovery import build
 
@@ -279,7 +349,9 @@ def connect_youtube(vault, progress):
                 f"In youtube-client.json fehlt {field}. Desktop-Client erneut herunterladen."
             )
     flow = InstalledAppFlow.from_client_config(
-        cfg, [YT + "upload", YT + "readonly"], autogenerate_code_verifier=True
+        cfg,
+        [YT + "upload", YT + "readonly", *([ANALYTICS] if analytics else [])],
+        autogenerate_code_verifier=True,
     )
     cred = flow.run_local_server(
         host="127.0.0.1",
@@ -398,7 +470,9 @@ def video_stats(service, ids):
             .execute()
         )
         for v in response.get("items", []):
-            views = v.get("statistics", {}).get("viewCount")
+            counts = v.get("statistics", {})
+            views = counts.get("viewCount")
+            likes, comments = counts.get("likeCount"), counts.get("commentCount")
             yield (
                 v["id"],
                 {
@@ -410,5 +484,93 @@ def video_stats(service, ids):
                     "channel": v["snippet"]["channelId"],
                     "actual_title": v["snippet"].get("title"),
                     "views": int(views) if views is not None else None,
+                    # YouTube leaves the number out when likes are hidden.
+                    "likes": int(likes) if likes is not None else None,
+                    "comments": int(comments) if comments is not None else None,
                 },
             )
+
+
+def seconds(value):
+    match = re.fullmatch(r"PT(?:(\d+)H)?(?:(\d+)M)?(?:(\d+)S)?", value or "")
+    return (
+        sum(int(v or 0) * f for v, f in zip(match.groups(), (3600, 60, 1)))
+        if match
+        else None
+    )
+
+
+def find_uploads(service, title, sent, duration):
+    """Recent uploads of the connected channel that match an interrupted request."""
+    from datetime import datetime
+
+    items = service.channels().list(part="contentDetails", mine=True).execute()["items"]
+    playlist = items[0]["contentDetails"]["relatedPlaylists"]["uploads"]
+    page = (
+        service.playlistItems()
+        .list(part="contentDetails", playlistId=playlist, maxResults=50)
+        .execute()
+    )
+    ids = [i["contentDetails"]["videoId"] for i in page.get("items", [])]
+    if not ids:
+        return []
+    answer = (
+        service.videos().list(id=",".join(ids), part="snippet,contentDetails").execute()
+    )
+    found = []
+    for video in answer.get("items", []):
+        at = datetime.fromisoformat(video["snippet"]["publishedAt"]).timestamp()
+        length = seconds(video.get("contentDetails", {}).get("duration"))
+        if (
+            video["snippet"].get("title") == title
+            and at >= sent - 120
+            # A video that is still being processed has no length yet.
+            and (not length or abs(length - duration) <= 1.5)
+        ):
+            found.append({"id": video["id"], "at": at})
+    return found
+
+
+def countries(vault, video=None, days=90):
+    """View shares per country in percent from YouTube Analytics. Needs separate consent."""
+    from datetime import date, timedelta
+
+    from google.auth.transport.requests import Request
+    from google.oauth2.credentials import Credentials
+    from googleapiclient.discovery import build
+    from googleapiclient.errors import HttpError
+
+    data = vault.read("youtube")
+    if not data or ANALYTICS not in (data.get("scopes") or []):
+        raise Problem(
+            "Länderdaten sind nicht freigegeben. Kanal mit Zielgruppendaten neu verbinden oder Werte eintragen."
+        )
+    cred = Credentials.from_authorized_user_info(data)
+    if not cred.valid:
+        cred.refresh(Request())
+        vault.write("youtube", json.loads(cred.to_json()))
+    service = build("youtubeAnalytics", "v2", credentials=cred, cache_discovery=False)
+    today = date.today()
+    options = {"filters": "video==" + video} if video else {}
+    try:
+        rows = (
+            service.reports()
+            .query(
+                ids="channel==MINE",
+                startDate=(today - timedelta(days=days)).isoformat(),
+                endDate=today.isoformat(),
+                metrics="views",
+                dimensions="country",
+                sort="-views",
+                **options,
+            )
+            .execute()
+            .get("rows")
+            or []
+        )
+    except HttpError:
+        raise Problem(
+            "YouTube Analytics hat die Abfrage abgelehnt. API in der Google Cloud Console aktivieren."
+        ) from None
+    total = sum(views for _, views in rows)
+    return {c: round(100 * v / total, 2) for c, v in rows} if total else {}

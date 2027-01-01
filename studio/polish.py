@@ -6,7 +6,7 @@ from difflib import SequenceMatcher
 
 from clipagent.media import captions
 
-from . import editorial
+from . import editorial, rework
 from .accounts import Problem
 
 NUMBER = r"[$€£]?\d+(?:[,.]\d+)*"
@@ -87,9 +87,27 @@ PROTECTED = {
 }
 
 
+def terms(job):
+    """Protected spellings. General names only count when the campaign mentions them."""
+    rules = job.get("rules", {})
+    campaign = job.get("campaign", {})
+    context = " ".join(
+        [
+            campaign.get("name") or "",
+            campaign.get("brief") or "",
+            rules.get("content", ""),
+            *rules.get("tags", []),
+        ]
+    ).casefold()
+    known = [n for n in NAMES if n.casefold() in context]
+    return list(dict.fromkeys([*rules.get("terms", []), *known]))
+
+
 def grouped(words, job):
     """Preserve first start and last end. Never write into Whisper's cache."""
     names = {name.casefold(): name for name in NAMES}
+    for term in job.get("rules", {}).get("terms", []):
+        names[re.sub(r"\W", "", term).casefold()] = term
     for tag in job.get("rules", {}).get("tags", []):
         name = tag.lstrip("@#")
         if name.isalnum() and len(name) >= 5:
@@ -195,10 +213,10 @@ def spelling(words, job, clip, model):
 
 def prepare(clip, job, model, ai):
     words = grouped(clip["words"], job)
-    edits, warning = [], ""
+    edits, warning = rework.glossary(words, terms(job)), ""
     if ai and words:
         try:
-            edits = editorial.local(spelling, words, job, clip, model)
+            edits += editorial.local(spelling, words, job, clip, model)
         except Problem as exc:
             warning = str(exc)
     text = " ".join(w["w"] for w in words)
@@ -249,7 +267,7 @@ def fallback(job):
     )
 
 
-def hook_ass(text):
+def hook_ass(text, top=350):
     if (
         not text.strip()
         or len(text) > 48
@@ -267,7 +285,8 @@ def hook_ass(text):
     label = r"\N".join(captions.esc(line) for line in lines)
     ass = captions.HEADER.format(font="Arial", size=86, margin_v=560)
     ass += (
-        r"Dialogue: 2,0:00:00.00,0:00:02.00,Tag,,0,0,350,,{\fs"
+        f"Dialogue: 2,0:00:00.00,0:00:02.00,Tag,,0,0,{int(top)},,"
+        + r"{\fs"
         + str(int(size))
         + r"\bord7\c&H0067FFB4&}"
         + label

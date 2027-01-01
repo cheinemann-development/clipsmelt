@@ -60,11 +60,11 @@ def prepare(folder, job):
 
 
 def placement(words, start, duration, length):
-    """Use a real gap when possible. Keep creator WAVs at their original offset."""
+    """Find a real gap in the first ten seconds. None means speech would be covered."""
     limit = min(duration, 9.95)
     at = 0.0
     for word in words:
         if at + length <= min(word["s"] - start, limit):
             return round(at, 3)
         at = max(at, word["e"] - start + 0.03)
-    return 0.0
+    return None

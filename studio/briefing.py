@@ -18,7 +18,7 @@ from pydantic import (
     ValidationError,
 )
 
-from . import editorial
+from . import editorial, evidence
 from .accounts import Problem
 
 CLOCK = r"(?<![\d:])(?:\d{1,2}:)?\d{1,3}:[0-5]\d(?![\d:])"
@@ -26,6 +26,9 @@ RANGE = re.compile(rf"({CLOCK})\s*(?:[-–—→]|bis|to)\s*({CLOCK})", re.IGNOR
 HANDLES = ("@HiggsfieldAI", "@20VC")
 POSITIONS = {"top": 222, "center": 660, "bottom": 1380}
 Tag = Annotated[str, StringConstraints(pattern=r"^[@#][\w.-]{1,60}$")]
+
+Term = Annotated[str, StringConstraints(pattern=r"^[^\s{}<>\\][^{}<>\\\n]{1,39}$")]
+Country = Annotated[str, StringConstraints(pattern=r"^[A-Z]{2}$")]
 
 
 class Rules(BaseModel):
@@ -44,6 +47,16 @@ class Rules(BaseModel):
     days: int = Field(ge=0, le=3650)
     content: str = Field(max_length=1800)
     approval: str = Field(max_length=900)
+    # Newer fields keep a default, so profiles from earlier versions stay valid.
+    terms: list[Term] = Field(default_factory=list, max_length=60)
+    countries: list[Country] = Field(default_factory=list, max_length=30)
+    share: float = Field(default=0, ge=0, le=100)
+    likes: bool = False
+    platforms: list[Literal["youtube", "instagram", "tiktok"]] = Field(
+        default_factory=list, max_length=3
+    )
+    external_approval: bool = False
+    deadline: str = Field(default="", pattern=r"^(?:|20\d\d-\d\d-\d\d)$")
 
 
 class Cut(BaseModel):
@@ -60,6 +73,12 @@ class Edit(BaseModel):
     rules: Rules
     ranges: list[Cut] = Field(max_length=150)
     offset: float = Field(ge=-14400, le=14400)
+    checked: list[str] = Field(default_factory=list, max_length=40)
+
+
+def current(rules):
+    """Fill fields added by newer versions before comparing or using stored rules."""
+    return {**DEFAULT.model_dump(), **(rules or {})}
 
 
 def higgsfield(campaign):
@@ -119,7 +138,11 @@ vorgeschriebene @Handles und #Hashtags. watermark bedeutet dauerhaftes Bildlogo,
 file_only ist wahr bei verpflichtender Originaldatei. manual ist wahr bei externer Einreichung, Ticket,
 Vorabfreigabe oder uneindeutigen Plattformregeln. audience nennt Quoten und Länder, engagement in Prozent,
 days Mindestdauer online. content und approval kurz auf Deutsch mit inhaltlichen Grenzen, Quellen,
-Kontrollpflichten und Einreichungsablauf. Unbekannte Zahlen 0 außer low/high (dann 3/180).
+Kontrollpflichten und Einreichungsablauf. terms sind Marken-, Personen- und Produktnamen in exakter Schreibweise.
+countries sind ISO-Ländercodes wie US, GB, CA, AU und share deren verlangter Mindestanteil in Prozent.
+likes ist wahr, wenn Likes sichtbar bleiben müssen. platforms nennt alle verlangten Plattformen.
+external_approval ist wahr, wenn vor dem Posten eine Freigabe des Veranstalters nötig ist. deadline als JJJJ-MM-TT oder leer.
+evidence ordnet jedem belegten Feld ein kurzes wörtliches Zitat aus dem Briefing zu, für low/high unter dem Namen length. Unbekannte Zahlen 0 außer low/high (dann 3/180).
 Keine Zeitstempel erzeugen. Sprache nur de/en/auto. Keine weiteren Felder."""
 DEFAULT = Rules(
     low=3,
@@ -160,21 +183,23 @@ def rule_text(text, is_20vc):
 def extract(text, model, progress):
     raw, used = editorial.inference(
         PROMPT,
-        {"schema": DEFAULT.model_dump(), "briefing": text},
+        {"schema": {**DEFAULT.model_dump(), "evidence": {}}, "briefing": text},
         model,
-        limit=1600,
+        limit=2400,
         read_timeout=600,
         progress=progress,
     )
     if progress:
         progress("Regeln prüfen")
-    rules = Rules.model_validate(editorial.parse_object(raw))
+    answer = editorial.parse_object(raw)
+    hints = answer.pop("evidence", None)
+    rules = Rules.model_validate(answer)
     if rules.low > rules.high:
         raise ValueError
-    return rules, used
+    return rules, used, hints if isinstance(hints, dict) else {}
 
 
-def proposal(campaign, raw, model, *, use_ai=True, progress=None):
+def proposal(campaign, raw, model, *, use_ai=True, progress=None, active=None):
     try:
         text = html.unescape(raw.decode("utf-8-sig"))
     except UnicodeError:
@@ -194,10 +219,10 @@ def proposal(campaign, raw, model, *, use_ai=True, progress=None):
             "Dieses Briefing enthält nicht beide 20VC-Kennungen. Kampagne und Datei prüfen."
         )
     warning = ""
-    rules, used = DEFAULT.model_copy(deep=True), ""
+    rules, used, hints = DEFAULT.model_copy(deep=True), "", {}
     if use_ai:
         try:
-            rules, used = editorial.local(
+            rules, used, hints = editorial.local(
                 extract, rule_text(text, is_20vc), model, progress
             )
         except Problem as exc:
@@ -205,6 +230,10 @@ def proposal(campaign, raw, model, *, use_ai=True, progress=None):
     if not used:
         fallback = "Hinterlegte 20VC-Regeln" if is_20vc else "Standardwerte"
         warning = f"{warning} {fallback} und Zeitbereiche übernommen. Alle Regeln selbst prüfen.".strip()
+    # Safe values from the text fill gaps, they never replace an extracted rule.
+    for field, found in evidence.requirements(text).items():
+        if not getattr(rules, field):
+            setattr(rules, field, found)
     # Preserve the known 20VC requirements even when the local model misses a field.
     if is_20vc:
         rules.low, rules.high, rules.language = 30, 60, "en"
@@ -212,16 +241,30 @@ def proposal(campaign, raw, model, *, use_ai=True, progress=None):
         rules.watermark = rules.file_only = rules.hook = rules.manual = True
         rules.audience = "Mindestens 40 % zusammen aus USA, UK, Kanada und Australien."
         rules.days, rules.engagement = 30, 0.2
+        rules.share, rules.countries = 40, ["US", "GB", "CA", "AU"]
+        rules.likes = True
+        rules.platforms = ["youtube", "instagram"]
+        rules.terms = list(dict.fromkeys([*rules.terms, "Higgsfield", "20VC"]))
         if not rules.content.strip():
             rules.content = "Alex im Zusammenhang zeigen, Korrekturen und Einschränkungen bewahren. Keine erfundene Empfehlung. Englische Untertitel, eigener Einstieg und sichtbares Original-Logo."
         if not rules.approval.strip():
             rules.approval = "Likes sichtbar lassen. Instagram und Whop klären. Nach Erreichen der Mindestvergütung Demografie nachreichen und Freigabeticket eröffnen."
+    values = rules.model_dump()
     return {
         "campaign": campaign["id"],
         "id": uuid.uuid4().hex,
         "model": used,
         "warning": warning,
-        "rules": rules.model_dump(),
+        "rules": values,
+        "text": text[:70000],
+        "evidence": evidence.locate(text, values, hints),
+        "conflicts": evidence.conflicts(text, values),
+        "checked": [],
+        "changes": evidence.changes(
+            current(active["rules"]), values, active.get("text", ""), text
+        )
+        if active
+        else None,
         "ranges": cuts,
         "offset": 0,
         "is_20vc": is_20vc,
@@ -346,6 +389,16 @@ def logo_path(root, key):
     return root / ("logo-" + key + ".png")
 
 
+def campaign_hash(campaign):
+    return hashlib.sha256((campaign.get("brief") or "").strip().encode()).hexdigest()
+
+
+def outdated(campaign, active):
+    """True when the provider changed the campaign text after this profile was confirmed."""
+    known = (active or {}).get("campaign_hash")
+    return bool(known and known != campaign_hash(campaign))
+
+
 def confirm(root, campaign, original, data, raw):
     edit = parse_edit(campaign, data, original.get("is_20vc", False))
     logo = original.get("logo", "")
@@ -358,15 +411,20 @@ def confirm(root, campaign, original, data, raw):
         temp.replace(path)
     if edit.rules.watermark and (not logo or not logo_path(root, logo).is_file()):
         raise Problem("Das Briefing verlangt ein Wasserzeichen. Original-PNG ergänzen.")
-    return dict(
-        original,
-        **edit.model_dump(),
+    values = edit.model_dump()
+    values["checked"] = [f for f in edit.checked if f in evidence.FIELDS]
+    kept = {k: v for k, v in original.items() if k != "changes"}
+    return kept | dict(
+        values,
         logo=logo,
         id=uuid.uuid4().hex,
         warning="",
+        conflicts=evidence.conflicts(original.get("text", ""), values["rules"]),
+        # The provider can change the campaign text without a new import.
+        campaign_hash=campaign_hash(campaign),
         version=original.get("version")
         if original.get("version")
-        and original["rules"] == edit.rules.model_dump()
+        and current(original["rules"]) == values["rules"]
         and logo == original.get("logo")
         else uuid.uuid4().hex,
     )
@@ -381,7 +439,7 @@ def attach(job, active, revision, selection, confirmed):
         raise Problem(
             "Kampagnenprofil fehlt oder hat sich geändert. Auswahl aktualisieren."
         )
-    r = active["rules"]
+    r = current(active["rules"])
     if r["file_only"] and (job.get("source_id") or not confirmed):
         raise Problem(
             "Nur die freigegebene Originaldatei verwenden und Quelle bestätigen."
@@ -427,12 +485,13 @@ def issues(job, active, title, description, probe=None):
         not active
         or not r
         or job.get("brief_id") != active["version"]
-        or active["rules"] != r
+        or current(active["rules"]) != current(r)
     ):
         return [
             "Kampagnenprofil fehlt oder hat sich geändert. Briefing prüfen und neu schneiden."
         ]
-    errors = list(job.get("audit", {}).get("errors", []))
+    r = current(r)
+    errors = list((job.get("audit") or {}).get("errors", []))
     if job.get("audit_required") and not job.get("audit"):
         errors.append("MP4-Prüfung ausstehend.")
     if not r["low"] <= job.get("duration", 0) <= r["high"]:

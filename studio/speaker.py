@@ -45,6 +45,9 @@ def focus(current, previous):
         # tiny face at the edge, especially while the other guest is talking.
         if abs(x / WIDTH - 0.5) > 0.25:
             return None
+        # A tiny single hit in the middle is mostly the table between two guests.
+        if current[0][2] < WIDTH * 0.1:
+            return None
         return x / WIDTH
     scores = []
     for x, face, _ in current:
@@ -81,6 +84,20 @@ def shots(samples, duration):
     return tuple(tuple(s) for s in result if s[1] - s[0] >= 1)
 
 
+def verified(segments, found, cuts, hold=1.5):
+    """Keep a zoom only if a face really stays inside it and no hard cut interrupts it."""
+    result = []
+    for a, b, center in segments:
+        seen = found[round(a * RATE) : max(round(b * RATE), round(a * RATE) + 1)]
+        inside = sum(any(abs(x / WIDTH - center) < 0.11 for x in row) for row in seen)
+        if b - a < hold or not seen or inside < 0.75 * len(seen):
+            continue
+        if any(a + 0.05 < t < b - 0.05 for t in cuts):
+            continue
+        result.append((a, b, center))
+    return tuple(result)
+
+
 def choose(source, start, end, width, height):
     if width <= height:
         return Reframe(
@@ -115,12 +132,19 @@ def choose(source, start, end, width, height):
             "-",
         ]
         raw = subprocess.run(cmd, check=True, capture_output=True, timeout=180).stdout
-        samples, previous = [], []
+        samples, previous, found, cuts, last = [], [], [], [], None
         for frame in np.frombuffer(raw, np.uint8).reshape(-1, h, WIDTH):
             current = faces(frame, *detectors)
+            # After a hard cut the old mouth regions say nothing about the new picture.
+            small = cv2.resize(frame, (64, 36), interpolation=cv2.INTER_AREA)
+            if last is not None and cv2.absdiff(small, last).mean() > 38:
+                cuts.append(len(samples) / RATE)
+                previous = []
+            last = small
             samples.append(focus(current, previous))
+            found.append([x for x, _, _ in current])
             previous = current
-        segments = shots(samples, end - start)
+        segments = verified(shots(samples, end - start), found, cuts)
         if segments:
             return Reframe(
                 "speaker",

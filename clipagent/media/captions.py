@@ -81,7 +81,8 @@ CAPTION_X, CAPTION_Y = 540, 1180
 def build(words: list[dict], clip_start: float, clip_end: float, path: Path, *,
           font: str = "Arial", size: int = 86, accent: str = "#FFD400", margin_v: int = 560,
           uppercase: bool = True, mask_profanity: bool = True, overlays: list[str] | None = None,
-          watermark: str = "", words_per_caption: int = 1, safe_layout: bool = False) -> Path:
+          watermark: str = "", words_per_caption: int = 1, safe_layout: bool = False,
+          safe_y: int = 1250) -> Path:
     """Write an .ass file; times are relative to clip_start."""
     inside = [w for w in words if w["e"] > clip_start and w["s"] < clip_end]
     lines = [HEADER.format(font=font, size=size, margin_v=margin_v)]
@@ -114,7 +115,7 @@ def build(words: list[dict], clip_start: float, clip_end: float, path: Path, *,
                     + (" " if i + 1 < len(tokens) else "")
                     for i, tok in enumerate(tokens)
                 )
-                style = r"{\an5\pos(505,1250)\fs" + str(pixels) + "}"
+                style = r"{\an5\pos(505," + str(int(safe_y)) + r")\fs" + str(pixels) + "}"
                 lines.append(f"Dialogue: 0,{ts(start)},{ts(end)},Cap,,0,0,0,,{style}{text}\n")
                 continue
             elif len(tokens) == 1:   # one word at a time, always in the same place

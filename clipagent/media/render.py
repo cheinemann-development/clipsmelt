@@ -81,10 +81,10 @@ def video_filter(rf: Reframe, src_w: int, src_h: int, subs: str | None) -> str:
     elif rf.mode == "vertical":
         chain = (f"[0:v]scale={OUT_W}:{OUT_H}:force_original_aspect_ratio=increase:flags=lanczos,"
                  f"crop={OUT_W}:{OUT_H},setsar=1")
-    else:  # blurred-background fit
+    else:  # blurred-background fit; blurring a small copy looks the same and is several times faster
         chain = (f"[0:v]split=2[bg][fg];"
-                 f"[bg]scale={OUT_W}:{OUT_H}:force_original_aspect_ratio=increase,crop={OUT_W}:{OUT_H},"
-                 f"boxblur=30:5[bgb];"
+                 f"[bg]scale=270:480:force_original_aspect_ratio=increase,crop=270:480,"
+                 f"boxblur=12:3,scale={OUT_W}:{OUT_H},setsar=1[bgb];"
                  f"[fg]scale={OUT_W}:-2:flags=lanczos[fgs];"
                  f"[bgb][fgs]overlay=(W-w)/2:(H-h)/2,setsar=1")
     return f"{chain},fps={FPS}" + (f",subtitles={subs}" if subs else "") + "[v]"
@@ -106,7 +106,8 @@ def render(src: Path, start: float, end: float, words: list[dict], out_dir: Path
                        mask_profanity=rules.get("mask_profanity", True),
                        overlays=overlays, watermark=rules.get("watermark", ""),
                        words_per_caption=int(rules.get("caption_words", 1)),
-                       safe_layout=rules.get("safe_layout", False))
+                       safe_layout=rules.get("safe_layout", False),
+                       safe_y=int(rules.get("caption_y", 1250)))
 
     measured: dict = {}
     af: list[str] = []

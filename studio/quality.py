@@ -1,4 +1,4 @@
-"""Measure the active MP4, not just flags in the job. No network or OCR."""
+"""Measure the active MP4, not just flags in the job. Text recognition runs locally."""
 
 import re
 import subprocess
@@ -10,7 +10,7 @@ import numpy as np
 
 from clipagent.media import ffmpeg as ff
 
-from . import briefing, polish
+from . import briefing, ocr, polish
 from .accounts import Problem
 
 
@@ -100,7 +100,7 @@ def lime(region):
     return (g > 162) & (g - r > 24) & (g - b > 65)
 
 
-def reference(subtitles, times, hook):
+def reference(subtitles, times, hook, top=350):
     """Render only the sampled ASS glyphs over black, without the source video."""
     with tempfile.TemporaryDirectory() as directory:
         root = Path(directory)
@@ -108,7 +108,9 @@ def reference(subtitles, times, hook):
         pts = "+".join(f"eq(N,{i})*{round(t * 1000)}" for i, t in enumerate(times))
         filters = f"settb=1/1000,setpts='{pts}',subtitles=expected.ass"
         if hook:
-            (root / "title.ass").write_text(polish.hook_ass(hook), encoding="utf-8")
+            (root / "title.ass").write_text(
+                polish.hook_ass(hook, top), encoding="utf-8"
+            )
             filters += ",subtitles=title.ass"
         data = subprocess.run(
             [
@@ -205,11 +207,27 @@ def inspect(path, job, logo_path=None):
         )
         if logo is None or logo.ndim != 3 or logo.shape[2] != 4:
             raise ValueError
-    start, middle, last = 0.1, info.duration / 2, info.duration - 0.12
+    # The sound may be a few milliseconds longer than the picture.
+    shown = next(
+        (
+            float(v["duration"])
+            for v in info.raw["streams"]
+            if v.get("codec_type") == "video" and v.get("duration")
+        ),
+        info.duration,
+    )
+    if info.duration - shown > 0.25:
+        errors.append("Bild endet deutlich vor dem Ton.")
+    start, middle, last = 0.1, info.duration / 2, min(shown, info.duration) - 0.12
     summary = [start, middle, last]
     hook_times = [start, 1.8] if job.get("hook") else []
     samples = sorted(set(summary + times + hook_times))
-    expected = reference(path.parent / "captions.ass", samples, job.get("hook"))
+    place = job.get("layout") or {"caption": 1250, "hook": 350}
+    cap_area = np.s_[place["caption"] - 80 : place["caption"] + 80, 75:935]
+    hook_area = np.s_[place["hook"] : place["hook"] + 260, 60:1020]
+    expected = reference(
+        path.parent / "captions.ass", samples, job.get("hook"), place["hook"]
+    )
     video = cv2.VideoCapture(str(path))
     try:
         cap_hits = mark_hits = hook_hits = ad_hits = 0
@@ -218,9 +236,9 @@ def inspect(path, job, logo_path=None):
             ok, frame = video.read()
             if not ok or frame.shape[:2] != (1920, 1080):
                 raise ValueError
-            if t in times and matches(frame, target, np.s_[1170:1330, 75:935]):
+            if t in times and matches(frame, target, cap_area):
                 cap_hits += 1
-            if t in hook_times and matches(frame, target, np.s_[350:610, 60:1020]):
+            if t in hook_times and matches(frame, target, hook_area):
                 hook_hits += 1
             if t in summary:
                 if logo is not None and logo_present(
@@ -248,7 +266,10 @@ def inspect(path, job, logo_path=None):
         video.release()
     if re.search(r"(?:^|\s)[.,]\d+|[$€£]\s+\d", job["text"]):
         errors.append("Getrennte Zahl im Transkript. Untertitel korrigieren.")
-    return {"checks": checks, "errors": errors}
+    reading = ocr.read(path, job, info.fps, cap_area, hook_area)
+    if reading and not reading["unreadable"]:
+        checks.append(f"Text gelesen · {reading['count']} Stellen")
+    return {"checks": checks, "errors": errors, "reading": reading}
 
 
 def audit(path, job, root):
