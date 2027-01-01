@@ -21,8 +21,9 @@ from fastapi import HTTPException
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from . import accounts as remote
-from . import briefing, evidence, findings, ledger, media, quality, rework
+from . import briefing, evidence, findings, ledger, media, polish, rework, sources
 from .accounts import Problem
+from .work import Stop, Work  # noqa: F401 - part of the public surface
 
 DAY = 86400
 GRACE = 3600
@@ -62,6 +63,17 @@ class Policy(Strict):
     confirmed: bool = False
 
 
+class Manual(Strict):
+    """A campaign without a readable interface."""
+
+    name: str = Field(min_length=2, max_length=120)
+    url: str = Field(default="", max_length=400)
+    brief: str = Field(default="", max_length=8000)
+    rate: int | None = Field(default=None, ge=0, le=10_000_000)
+    currency: str = Field(default="usd", pattern=r"^[a-z]{3}$")
+    membership: Literal["joined", "invited", "available"] = "joined"
+
+
 class Audience(Strict):
     languages: list[Literal["de", "en"]] = []
     countries: dict[str, float] = {}
@@ -93,6 +105,10 @@ class Cost(Strict):
     note: str = Field(default="", max_length=200)
 
 
+def info_size(path):
+    return path.stat().st_size
+
+
 def parse(model, data):
     try:
         return model.model_validate(data)
@@ -101,7 +117,11 @@ def parse(model, data):
         raise Problem(f"Eingabe prüfen: {field or 'Werte'}.") from None
 
 
-class Flow:
+class Flow(Work):
+    # Publishing without a person stays off until the operator releases it in code.
+    # Until then the rule mode only rehearses. See WINDOWS.md.
+    unattended = False
+
     # --- evidence and state ---------------------------------------------------
 
     def log(self, job, kind, text, **extra):
@@ -132,6 +152,15 @@ class Flow:
         if not active:
             return found
         rules = briefing.current(active["rules"])
+        if (self.data.get("stopped") or {}).get(job["campaign"]["id"]):
+            found.append("Diese Kampagne ist angehalten.")
+        if active.get("evidence") is not None and (
+            open_rules := evidence.unclear(active)
+        ):
+            labels = ", ".join(evidence.FIELDS[f][0] for f in open_rules)
+            found.append(f"Ohne Fundstelle und ungeprüft: {labels}. Im Profil abhaken.")
+        if campaign_stale := self.unchecked(job):
+            found.append(campaign_stale)
         campaign = next(
             (c for c in self.data["campaigns"] if c["id"] == job["campaign"]["id"]),
             None,
@@ -149,19 +178,38 @@ class Flow:
             found.append("Frist der Kampagne ist abgelaufen.")
         return found
 
+    def unchecked(self, job):
+        """Campaigns entered by hand have no interface that could confirm them."""
+        target = next(
+            (c for c in self.data["campaigns"] if c["id"] == job["campaign"]["id"]),
+            None,
+        )
+        if (
+            target
+            and target.get("manual")
+            and time.time() - target.get("checked", 0) > DAY
+        ):
+            return "Von Hand erfasste Kampagne: Status beim Anbieter heute prüfen und bestätigen."
+        return ""
+
     def refresh_findings(self, job, edit=None):
         if edit is None:
             with suppress(Problem):
                 edit = rework.load(self.folder(job))
-        self.save(job, findings=findings.collect(job, edit))
+        similar = self.similar_uploads(job) if job.get("fingerprint") else []
+        self.save(job, findings=findings.collect(job, edit, similar))
 
-    def release_key(self, job, channel, visibility, submit, synthetic):
-        """Approval is bound to file, text, profile, channel and visibility."""
+    def release_key(self, job, channel, visibility, submit, synthetic, at=None):
+        """Approval is bound to file, text, duties, profile, channel, visibility, labels and time."""
         values = [
             job.get("fingerprint"),
             job.get("title"),
             job.get("description"),
+            job.get("prefix"),
             job.get("brief_id"),
+            job["campaign"]["id"] != "local",
+            bool(briefing.manual(job, self.active(job))),
+            at,
             channel,
             visibility,
             bool(submit),
@@ -178,9 +226,14 @@ class Flow:
             "fingerprint": "Videodatei",
             "title": "Titel",
             "description": "Beschreibung",
+            "prefix": "Pflichtangaben",
             "brief_id": "Kampagnenprofil",
         }
-        found = [n for f, n in names.items() if release["of"].get(f) != job.get(f)]
+        found = [
+            n
+            for f, n in names.items()
+            if f in release["of"] and release["of"].get(f) != job.get(f)
+        ]
         active = self.active(job)
         if job.get("brief_id") and (not active or active["version"] != job["brief_id"]):
             found.append("Kampagnenprofil")
@@ -196,7 +249,9 @@ class Flow:
 
     def hold(self, job, reason):
         release = dict(job.get("release") or {}, status="held", reason=reason)
-        self.save(job, release=release)
+        with self.store.transaction():
+            self.store.revoke(job["id"], "stale")
+            self.save(job, release=release)
         self.log(job, "held", reason)
 
     # --- corrections ----------------------------------------------------------
@@ -234,13 +289,16 @@ class Flow:
             "framed": [list(s) for s in (edit.get("auto") or {}).get("segments", [])],
         }
 
-    def rerender(self, job, edit, **updates):
-        """New version from scene.mp4. The old one stays active until this one is complete."""
+    def rerender(self, job, edit, *, reason="Korrektur", **updates):
+        """New version from the scene copy. The old one stays active until this one is complete."""
+        with self.step(job, "edit", reason):
+            self.rebuild(job, edit, reason, updates)
+
+    def rebuild(self, job, edit, reason, updates):
         folder = self.folder(job)
         started = time.monotonic()
         self.progress("Korrektur rendern")
         meta = media.compose(folder, job, edit, self.logo(job))
-        old = job.get("base", "clip.mp4")
         name = media.commit(folder, f"clip-{uuid.uuid4().hex}.mp4")
         rework.store(folder, edit)
         base = hashlib.sha256((folder / name).read_bytes()).hexdigest()
@@ -261,10 +319,13 @@ class Flow:
             revisions=job.get("revisions", 0) + 1,
         )
         if job.get("hook"):
-            self.change_hook(job, job["hook"], hook_source=job.get("hook_source", ""))
+            self.change_hook(
+                job, job["hook"], inner=True, hook_source=job.get("hook_source", "")
+            )
         else:
             self.progress("Gerenderte MP4 prüfen")
-            self.save(job, audit=quality.audit(self.video_path(job), job, self.root))
+            self.save(job, audit=self.audit(job, reason))
+        self.revise(job, reason)
         self.refresh_findings(job, edit)
         self.validate_release(job)
         self.log(
@@ -272,10 +333,7 @@ class Flow:
             "edit",
             f"Neu gerendert in {time.monotonic() - started:.0f} s, ohne Whisper.",
         )
-        for file in [
-            *folder.glob("variant-*.mp4"),
-            *([folder / old] if old != name else []),
-        ]:
+        for file in folder.glob("variant-*.mp4"):
             with suppress(OSError):
                 file.unlink(missing_ok=True)
 
@@ -285,15 +343,28 @@ class Flow:
         edit["words"] = self.keep_confidence(
             rework.words_from(data.get("words"), edit["duration"]), edit["words"]
         )
-        self.rerender(job, edit)
+        self.rerender(job, edit, reason="Untertitel geändert")
 
     def keep_confidence(self, words, previous):
         """An untouched word keeps its recognition score, an edited one counts as checked."""
-        known = {(w["w"], round(w["s"], 2)): w.get("p") for w in previous}
+        known = {round(w["s"], 2): w for w in previous}
         for word in words:
-            p = known.get((word["w"], round(word["s"], 2)))
-            if p is not None:
-                word["p"] = p
+            old = known.get(round(word["s"], 2))
+            if not old:
+                continue
+            # The place in the recording stays traceable, whatever the new spelling is.
+            word["ids"] = old.get("ids", [])
+            if old["w"] == word["w"]:
+                word.update(
+                    {
+                        k: old[k]
+                        for k in ("p", "was", "by", "intended", "estimated")
+                        if k in old
+                    }
+                )
+            else:
+                # Typed by a person, so its place is checked. A wrong brand still counts as an error.
+                word["checked"] = True
         return words
 
     def chosen_cuts(self, job, edit, ids):
@@ -329,12 +400,12 @@ class Flow:
 
     def apply_cuts(self, job, data):
         edit = self.chosen_cuts(job, rework.load(self.folder(job)), data.get("cuts"))
-        self.rerender(job, edit)
+        self.rerender(job, edit, reason="Schnitt geändert")
 
     def set_framing(self, job, data):
         edit = rework.load(self.folder(job))
         edit["shots"] = rework.shots_from(data.get("shots"), edit["duration"])
-        self.rerender(job, edit)
+        self.rerender(job, edit, reason="Bildausschnitt geändert")
 
     def fix_brand(self, job, data):
         """Take over one spelling for all matching words of the clip or the batch."""
@@ -371,9 +442,11 @@ class Flow:
             edit = rework.load(self.folder(target))
             hits = [w for w in edit["words"] if rework.plain(w["w"]) == wrong]
             for word in hits:
-                word["w"] = rework.respell(word["w"], item["term"])
+                word.setdefault("was", word["w"])
+                word.update(w=rework.respell(word["w"], item["term"]), by="Bestätigt")
+                word.pop("intended", None)
             if hits or "hook" in fields:
-                self.rerender(target, edit, **fields)
+                self.rerender(target, edit, reason="Schreibweise übernommen", **fields)
             elif fields:
                 self.save(target, **fields, copy_review=None)
                 self.refresh_findings(target, edit)
@@ -413,18 +486,19 @@ class Flow:
             prefix=prefix,
             description=prefix + rest,
             copy_review=None,
+            local_only=new["local_only"] or bool(job.get("auto")),
         )
         picture = any(old[f] != new[f] for f in evidence.RENDER_FIELDS) or fields[
             "logo"
         ] != job.get("logo", "")
         edit = rework.load(self.folder(job))
         self.save(job, **fields)
-        corrected = rework.glossary(edit["words"], new["terms"])
+        corrected = rework.glossary(edit["words"], polish.terms(job), new["aliases"])
         if picture or corrected:
-            self.rerender(job, edit)
+            self.rerender(job, edit, reason="Neues Kampagnenprofil")
         else:
             self.progress("Gegen das neue Profil prüfen")
-            self.save(job, audit=quality.audit(self.video_path(job), job, self.root))
+            self.save(job, audit=self.audit(job, "Neues Profil, Bild unverändert"))
             self.refresh_findings(job, edit)
         self.validate_release(job)
         self.log(
@@ -511,15 +585,30 @@ class Flow:
         spoken,
         **extra,
     ):
+        key = self.release_key(job, channel, visibility, submit, synthetic, at)
+        with self.store.transaction():
+            approval = self.store.approve(
+                job["id"],
+                key,
+                dict(channel=channel, visibility=visibility, submit=submit, synthetic=synthetic, at=at, mode=mode,
+                     revision=job.get("revision_id"), title=job.get("title"), fingerprint=job.get("fingerprint")),
+            )  # fmt: skip
         self.save(
             job,
             hold=None,
             approved_at=time.time(),
             release=dict(
-                key=self.release_key(job, channel, visibility, submit, synthetic),
+                id=approval,
+                key=key,
                 of={
                     f: job.get(f)
-                    for f in ("fingerprint", "title", "description", "brief_id")
+                    for f in (
+                        "fingerprint",
+                        "title",
+                        "description",
+                        "prefix",
+                        "brief_id",
+                    )
                 },
                 channel=channel,
                 visibility=visibility,
@@ -558,6 +647,7 @@ class Flow:
             release["visibility"],
             release["submit"],
             release["synthetic"],
+            release["at"],
         )
         if changed or key != release["key"]:
             return self.hold(
@@ -568,6 +658,10 @@ class Flow:
             )
         if release["mode"] == "rule":
             reasons = self.auto_holds(job)
+            if not self.unattended:
+                reasons.insert(
+                    0, "Unbeaufsichtigte Veröffentlichung ist nicht freigeschaltet."
+                )
             if release.get("policy") != self.policy(job["campaign"]["id"]).get("id"):
                 reasons.insert(0, "Automatikregeln wurden geändert.")
             if reasons:
@@ -592,6 +686,7 @@ class Flow:
                     channel=release["channel"],
                     fingerprint=job["fingerprint"],
                 ),
+                release.get("id"),
             )
         except Exception as exc:
             # Other clips of the same batch keep their own schedule.
@@ -628,6 +723,9 @@ class Flow:
             "ok": True,
         }
         if len(hits) == 1:
+            self.store.close_actions(
+                job["id"], "upload", "confirmed", {"video": hits[0]["id"]}
+            )
             self.save(
                 job,
                 video=hits[0]["id"],
@@ -674,7 +772,9 @@ class Flow:
             raise Problem(
                 "YouTube kann Uploads verzögert anzeigen. Frühestens 15 Minuten nach dem Versuch entsperren."
             )
-        self.save(job, phase="preview", error="", release=None, requested=None)
+        with self.store.transaction():
+            self.store.close_actions(job["id"], "upload", "absent")
+            self.save(job, phase="preview", error="", release=None, requested=None)
         self.log(
             job,
             "unlock",
@@ -775,7 +875,7 @@ class Flow:
             reasons.append("Textprüfung: " + first)
         return list(dict.fromkeys(reasons))
 
-    def slot(self, policy, now):
+    def slot(self, policy, now, extra=()):
         """Next free time inside window, daily limit and distance of this channel."""
         times = sorted(
             [
@@ -791,6 +891,7 @@ class Flow:
                 and j.get("sent")
                 and j.get("requested") == policy["visibility"]
             ]
+            + list(extra)
         )
         gap = policy["gap"] * 60
         at = now + 60
@@ -875,10 +976,59 @@ class Flow:
             self.save(job, hold=reasons)
             self.log(job, "held", reasons[0])
             return
+        at = self.slot(policy, time.time())
+        if not self.unattended:
+            # A complete rehearsal: everything is decided, nothing is released or sent.
+            self.save(
+                job,
+                rehearsal={"at": at, "channel": policy["channel"], "visibility": policy["visibility"], "submit": policy["submit"]},
+                hold=["Probelauf bestanden. Die Veröffentlichung braucht deine Freigabe."],
+            )  # fmt: skip
+            self.log(
+                job,
+                "rehearsal",
+                f"Probelauf: wäre für {time.strftime('%d.%m.%Y %H:%M', time.localtime(at))} geplant worden.",
+            )
+            return
         self.release(
             job, policy["channel"], policy["visibility"], policy["submit"], False,
-            self.slot(policy, time.time()), "rule", True, True, policy=policy["id"],
+            at, "rule", True, True, policy=policy["id"],
         )  # fmt: skip
+
+    def rehearse(self, campaign):
+        """Show for all finished clips what the rule mode would do, without doing it."""
+        policy = self.policy(campaign)
+        if policy["mode"] != "rule":
+            raise Problem("Zuerst Grenzen für den Regelbetrieb speichern.")
+        rows, planned = [], []
+        for job in self.data["jobs"]:
+            if (
+                job["campaign"]["id"] != campaign
+                or job["phase"] != "preview"
+                or job.get("removed")
+                or job["demo"]
+            ):
+                continue
+            reasons = self.auto_holds(job)
+            at = None
+            if not reasons:
+                at = self.slot(policy, time.time(), planned)
+                planned.append(at)
+            rows.append(
+                {
+                    "job": job["id"],
+                    "title": job.get("title", ""),
+                    "at": at,
+                    "reasons": reasons,
+                }
+            )
+        self.save(
+            self.data,
+            rehearsals={
+                **(self.data.get("rehearsals") or {}),
+                campaign: {"at": time.time(), "rows": rows},
+            },
+        )
 
     def material(self):
         """First unused file in a confirmed source folder, best suited campaign first."""
@@ -887,6 +1037,8 @@ class Flow:
         policies = self.data.get("policies") or {}
         for row in fit.rank(self.data, self.data.get("can_submit")):
             policy = policies.get(row["id"])
+            if (self.data.get("stopped") or {}).get(row["id"]):
+                continue
             if (
                 not policy
                 or policy["mode"] != "rule"
@@ -959,6 +1111,8 @@ class Flow:
             exclude=policy["exceptions"],
             auto=policy["id"],
             source_name=path.name,
+            # No paid cloud requests while nobody is watching.
+            local_only=not self.unattended,
         )
         briefing.attach(job, active, active["id"], "", True)
         self.progress("Material übernehmen")
@@ -977,6 +1131,9 @@ class Flow:
             raise Problem(
                 "Material konnte nicht übernommen werden. Speicherplatz prüfen."
             ) from None
+        self.register_source(
+            job, sha.hexdigest(), path.name, info_size(folder / "source.mp4")
+        )
         self.render(job, sha.hexdigest())
 
     # --- persistent work list -------------------------------------------------
@@ -991,7 +1148,10 @@ class Flow:
                 else:
                     job.update(
                         phase="failed",
-                        error="Schnitt unterbrochen. Bitte neu erstellen.",
+                        error=self.ask_source(head)
+                        if head
+                        else "Schnitt unterbrochen. Bitte neu erstellen.",
+                        resumable=bool(head and head.get("source_ref")),
                     )
             if job["phase"] == "uploading":
                 job.update(
@@ -1017,10 +1177,12 @@ class Flow:
 
     def resume(self, job):
         head = self.head(job)
-        if not head or head.get("removed") or not self.restartable(head):
+        if not head or head.get("removed"):
             raise Problem(
                 "Die Originaldatei liegt nicht mehr vor. Bitte neu schneiden."
             )
+        if not self.restartable(head):
+            raise sources.Missing(self.ask_source(head))
         for item in self.data["jobs"]:
             if (item is head or item.get("batch") == head["id"]) and item[
                 "phase"
@@ -1043,6 +1205,8 @@ class Flow:
                 key=lambda j: j["release"]["at"],
             )
             for job in due:
+                if (self.data.get("stopped") or {}).get(job["campaign"]["id"]):
+                    continue
                 if now - job["release"]["at"] > GRACE:
                     self.hold(
                         job, "Termin verpasst, weil das Studio nicht lief. Neu planen."
@@ -1060,15 +1224,21 @@ class Flow:
                 # Count the attempt even when the connection itself fails.
                 self.save(job, reconciled=dict(check, at=now, tries=check["tries"] + 1))
                 return self.reconcile, job
+        old = self.expired(now)
+        if old:
+            return self.drop_source, old
         for job in reversed(jobs):
-            if job["phase"] == "waiting":
+            if job["phase"] == "waiting" and not self.data.get("halted"):
                 head = self.head(job)
                 if head and self.restartable(head):
                     return self.render, head, head.get("source_hash")
                 self.save(
                     job,
                     phase="failed",
-                    error="Die Originaldatei liegt nicht mehr vor. Bitte neu schneiden.",
+                    error=self.ask_source(head)
+                    if head
+                    else "Auftrag unvollständig. Bitte neu schneiden.",
+                    resumable=bool(head and head.get("source_ref")),
                 )
         if self.data.get("paused"):
             return None
@@ -1145,6 +1315,66 @@ class Flow:
         with self.lock:
             if action == "pause":
                 return self.save(self.data, paused=bool(data.get("on")))
+            if action == "halt":
+                return self.save(self.data, halted=bool(data.get("on")))
+            if action == "learn":
+                return self.save(self.data, learn=bool(data.get("on")))
+            if action == "cancel":
+                head = next((j for j in self.data["jobs"] if j["id"] == uid), None)
+                if not head:
+                    raise Problem("Auftrag nicht gefunden.")
+                if head["phase"] == "uploading":
+                    raise Problem("Ein laufender Upload lässt sich nicht abbrechen.")
+                order = head.get("batch") or head["id"]
+                if self.running == order:
+                    self.cancelled.add(order)
+                    return None
+                for item in self.data["jobs"]:
+                    if (
+                        item["phase"] == "waiting"
+                        and (item.get("batch") or item["id"]) == order
+                    ):
+                        item.update(
+                            phase="failed", error="Auftrag abgebrochen.", resumable=True
+                        )
+                return self.save(self.data)
+            if action == "stop":
+                stopped = dict(self.data.get("stopped") or {})
+                if data.get("on"):
+                    stopped[uid] = time.time()
+                else:
+                    stopped.pop(uid, None)
+                return self.save(self.data, stopped=stopped)
+            if action in ("campaign", "campaign_checked", "campaign_remove"):
+                return self.edit_campaign(action, uid, data)
+            if action == "ai":
+                value = self.ai.configure(data)
+                return self.save(self.data, ai=dict(self.data.get("ai") or {}, **value))
+            if action == "limit":
+                from . import costs
+
+                limit = costs.confirm(data)
+                return self.save(
+                    self.data, ai=dict(self.data.get("ai") or {}, limit=limit)
+                )
+            if action == "clarify_cost":
+                amount = data.get("amount")
+                if not isinstance(amount, (int, float)) or not 0 <= amount <= 1000:
+                    raise Problem("Betrag in USD eintragen.")
+                return self.ai.budget.clarify(uid, amount, str(data.get("note", "")))
+            if action == "keep":
+                job = next((j for j in self.data["jobs"] if j["id"] == uid), None)
+                if not job or not job.get("keep_until"):
+                    raise Problem("Für diesen Auftrag liegt keine Projektkopie vor.")
+                if any(
+                    (j is job or j.get("batch") == uid)
+                    and j["phase"] in ("waiting", "rendering")
+                    for j in self.data["jobs"]
+                ):
+                    raise Problem(
+                        "Der Auftrag braucht das Original noch. Zuerst fertigstellen oder abbrechen."
+                    )
+                return self.drop_source(job)
             if action == "track":
                 return self.save(self.data, track=bool(data.get("on")))
             if action == "policy":
@@ -1214,11 +1444,16 @@ class Flow:
                     raise Problem(
                         "Dieser Befund lässt sich nur durch eine Korrektur beheben."
                     )
-                seen = dict(job.get("seen", {}))
+                seen = dict(job.get("seen") or {})
+                reason = str(data.get("reason", "")).strip()[:300]
                 if data.get("undo"):
                     seen.pop(item["id"], None)
+                elif item.get("needs_reason") and len(reason) < 5:
+                    raise Problem("Diese Entscheidung bitte kurz begründen.")
                 else:
                     seen[item["id"]] = time.time()
+                    if reason:
+                        ledger.note(job, "decision", f"{item['title']}: {reason}")
                 return self.save(job, seen=seen, hold=None)
             if action == "text":
                 title, description = (
@@ -1238,6 +1473,7 @@ class Flow:
             if action == "withdraw":
                 if job["phase"] != "preview":
                     raise Problem("Der Upload läuft bereits oder ist abgeschlossen.")
+                self.store.revoke(job["id"])
                 self.save(
                     job,
                     release=None,
@@ -1321,6 +1557,42 @@ class Flow:
                     or "Unbeabsichtigte Veröffentlichung",
                 )
         raise Problem("Aktion nicht verfügbar.")
+
+    def edit_campaign(self, action, uid, data):
+        """Campaigns the interface does not list. They are always submitted by hand."""
+        campaigns = self.data["campaigns"]
+        target = next(
+            (c for c in campaigns if c["id"] == uid and c.get("manual")), None
+        )
+        if action == "campaign":
+            value = parse(Manual, data)
+            if value.url and not re.fullmatch(
+                r"https://[\w.-]+(?:/[^\s<>\"']*)?", value.url
+            ):
+                raise Problem("Den Link zur Kampagne mit https:// eintragen.")
+            entry = {
+                "id": target["id"] if target else "man_" + uuid.uuid4().hex[:16],
+                "name": value.name.strip(), "brief": value.brief, "url": value.url, "kind": "cpm", "manual": True,
+                "rate": {"value": value.rate, "currency": value.currency} if value.rate else None,
+                "minimum": None, "checked": time.time(), "membership": value.membership,
+            }  # fmt: skip
+            others = [c for c in campaigns if c is not target]
+            return self.save(self.data, campaigns=[*others, entry])
+        if not target:
+            raise Problem("Von Hand erfasste Kampagne nicht gefunden.")
+        if action == "campaign_checked":
+            return self.save(target, checked=time.time())
+        if any(
+            j["campaign"]["id"] == uid and not j.get("removed")
+            for j in self.data["jobs"]
+        ):
+            raise Problem("Zu dieser Kampagne gibt es noch Clips.")
+        return self.save(self.data, campaigns=[c for c in campaigns if c is not target])
+
+    def register_source(self, job, sha, name, size):
+        job.update(
+            source_ref=self.store.source(sha, name or "Aufnahme", size), source_sha=sha
+        )
 
     def channel_countries(self):
         self.progress("Zielgruppendaten abrufen")

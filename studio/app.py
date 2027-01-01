@@ -6,6 +6,7 @@ import json
 import re
 import secrets
 import shutil
+import sqlite3
 import tempfile
 import threading
 import time
@@ -16,26 +17,33 @@ from typing import Literal
 
 import trame_client
 from fastapi import FastAPI, Form, HTTPException, Request, UploadFile
-from fastapi.responses import FileResponse, JSONResponse
-from pydantic import BaseModel, Field
+from fastapi.responses import FileResponse, JSONResponse, Response
+from fastapi.exceptions import RequestValidationError
+from pydantic import BaseModel, Field, SecretStr
 
 from . import accounts as remote
 from . import (
+    ai,
     briefing,
+    cutlist,
     disclosure,
     editorial,
     evidence,
     findings,
     fit,
+    insight,
     ledger,
     media,
     polish,
     quality,
     rework,
+    seen,
+    sources,
     transcripts,
 )
 from .accounts import Problem
-from .flow import Flow, Plan, parse
+from .flow import Flow, Plan, Stop, parse
+from .store import Store, full, upload_key
 
 ORIGIN = "http://127.0.0.1:8765"
 STATIC = Path(__file__).parent / "static"
@@ -46,6 +54,11 @@ LOCAL = {
     "brief": "Für eigene Aufnahmen und Tests. Keine Einreichung.",
 }
 WINDOW = 30 * 60
+# Settings that the browser may see. Everything else stays on the server.
+PUBLIC = (
+    "jobs campaigns totals channel synced can_submit profiles policies paused halted stopped track audience costs"
+    " model video_folder analytics cache_cleared learn rehearsals tools discarded"
+).split()
 
 
 def digest(path):
@@ -87,6 +100,13 @@ class Action(BaseModel):
         "confirm_absent",
         "resume",
         "audience",
+        "undo",
+        "recut",
+        "repair",
+        "fix",
+        "relisten",
+        "inspect",
+        "rehearse",
     ]
     data: dict = Field(default_factory=dict)
     job: str = ""
@@ -117,7 +137,6 @@ class Studio(Flow):
         self.root = root
         root.mkdir(exist_ok=True, parents=True)
         self.vault = remote.Vault(root)
-        self.lock = threading.RLock()
         self.token = secrets.token_urlsafe(32)
         self.busy = self.error = ""
         self.models = []
@@ -126,28 +145,42 @@ class Studio(Flow):
         self.brief_started = None
         self.scan_result = None
         self.stage_prefix = ""
-        self.file = root / "state.json"
-        self.data = (
-            json.loads(self.file.read_text("utf-8"))
-            if self.file.exists()
-            else {"jobs": [], "campaigns": [], "totals": None, "channel": None}
+        self.cancelled = set()
+        self.running = None
+        self.step_now = None
+        self.store = Store(root)
+        # One lock for memory and database. Two would allow a deadlock between worker and browser.
+        self.lock = self.store.lock
+        self.data = self.store.read()
+        self.ai = ai.Router(
+            root, self.vault, self.store, lambda: self.data, self.checkpoint
         )
+        self.store.interrupted()
         self.recover()
+        self.save(self.data)
 
     def save(self, target, **fields):
         with self.lock:
             target.update(fields)
-            temp = self.file.with_suffix(".tmp")
-            temp.write_text(json.dumps(self.data, ensure_ascii=False), encoding="utf-8")
-            temp.replace(self.file)
+            self.store.write(self.data)
 
     def state(self):
         with self.lock:
             now = time.time()
             live = [j for j in self.data["jobs"]]
+            view = self.ai.view(live)
             statuses = {j["id"]: ledger.status(j, self.active(j), now) for j in live}
             return dict(
-                **json.loads(json.dumps(self.data)),
+                **json.loads(
+                    json.dumps({k: self.data[k] for k in PUBLIC if k in self.data})
+                ),
+                ai_view=view,
+                work=self.work(now),
+                notice=self.store.notice,
+                storage=self.storage(now),
+                insight=insight.compare(
+                    self.data["jobs"], (self.data.get("channel") or {}).get("id"), now
+                ),
                 statuses=statuses,
                 proofs={
                     j["id"]: rows
@@ -166,12 +199,16 @@ class Studio(Flow):
                     for j in live
                     if j["phase"] == "preview" and not j.get("removed")
                 },
-                tasks=ledger.tasks(self.data, statuses, now),
+                tasks=ledger.tasks(self.data, statuses, now, view["budget"]),
                 fits=fit.rank(self.data, self.data.get("can_submit")),
                 figures={
-                    "all": ledger.metrics(self.data),
-                    "90": ledger.metrics(self.data, now - 90 * 86400),
-                    "30": ledger.metrics(self.data, now - 30 * 86400),
+                    "all": ledger.metrics(self.data, api=self.api_costs(0)),
+                    "90": ledger.metrics(
+                        self.data, now - 90 * 86400, self.api_costs(now - 90 * 86400)
+                    ),
+                    "30": ledger.metrics(
+                        self.data, now - 30 * 86400, self.api_costs(now - 30 * 86400)
+                    ),
                 },
                 rule_tables={
                     key: {
@@ -230,7 +267,7 @@ class Studio(Flow):
             proposal = briefing.proposal(
                 campaign,
                 raw,
-                self.data.get("model", ""),
+                self.ai.engine("briefing", {"campaign": campaign}) if use_ai else "",
                 use_ai=use_ai,
                 progress=self.progress,
                 active=self.data.get("profiles", {}).get(campaign["id"]),
@@ -245,10 +282,16 @@ class Studio(Flow):
 
     def review(self, job, a):
         self.progress("Entwurf mit Kampagnenbriefing vergleichen")
-        review = editorial.local(
-            editorial.check, job, a.title, a.description, self.data.get("model", "")
-        )
-        self.save(job, copy_review=review)
+        with self.step(job, "check"):
+            review = editorial.local(
+                editorial.check,
+                job,
+                a.title,
+                a.description,
+                self.ai.engine("check", job),
+            )
+        self.save(job, copy_review=dict(review, by=self.ai.choice("check").provider))
+        self.refresh_findings(job)
 
     def start(self, func, *args):
         with self.lock:
@@ -273,8 +316,16 @@ class Studio(Flow):
             return "Whisper nicht verfügbar. Modellabruf und Internetverbindung prüfen oder SRT verwenden."
         if isinstance(exc, media.subprocess.CalledProcessError):
             return "Videoabruf fehlgeschlagen. Berechtigung und ID prüfen oder lokale Datei verwenden."
-        if isinstance(exc, Problem):
+        if isinstance(exc, (Problem, Stop)):
             return str(exc)
+        if isinstance(exc, sqlite3.Error):
+            return (
+                "Der Datenträger ist voll. Speicher freigeben, dann fortsetzen."
+                if full(exc)
+                else "Die Studio-Datenbank ist gesperrt oder nicht beschreibbar."
+            )
+        if isinstance(exc, OSError) and exc.errno is not None:
+            return sources.explain(exc)
         # Do not log OAuth codes, HTTP responses, private transcripts or credentials.
         return f"{self.busy} fehlgeschlagen ({type(exc).__name__}). Einstellungen und Verbindung prüfen."
 
@@ -377,7 +428,7 @@ class Studio(Flow):
                     shutil.rmtree(folder / "work", ignore_errors=True)
                     for file in folder.iterdir():
                         if re.fullmatch(
-                            r"(?:clip(?:-[a-f0-9]{32})?\.mp4|variant-[a-f0-9]{32}\.mp4|scene\.mp4|(?:edit|plan)\.(?:json|tmp)|campaign\.png|captions\.(?:srt|ass)|(?:voice|vocals)\.wav|mix\.mp4|opening\.ass|opening-[a-f0-9]{32}\.mp4|source\.[a-zA-Z0-9.]+)",
+                            r"(?:clip(?:-[a-f0-9]{32})?\.mp4|variant-[a-f0-9]{32}\.mp4|scene(?:-[a-f0-9]{32})?\.mp4|(?:edit|plan)\.(?:json|tmp)|frame-\d{1,7}\.jpg|campaign\.png|captions\.(?:srt|ass|tmp)|(?:voice|vocals)\.wav|mix\.mp4|opening\.ass|opening-[a-f0-9]{32}\.mp4|source\.[a-zA-Z0-9.]+)",
                             file.name,
                         ):
                             file.unlink(missing_ok=True)
@@ -390,6 +441,8 @@ class Studio(Flow):
                     "Ordner nicht erreichbar oder Datei gesperrt. Laufwerk prüfen und Player schließen."
                 ) from None
             with self.lock:
+                self.store.forget(item["id"])
+                self.store.revoke(item["id"])
                 if item.get("video") or item["phase"] == "uncertain":
                     # Preserve upload evidence and duplicate protection for future uploads.
                     item["removed"] = True
@@ -407,11 +460,20 @@ class Studio(Flow):
                         "words_low",
                         "skipped",
                         "variant",
+                        "surroundings",
+                        "repair",
+                        "fixes",
                     ):
                         item.pop(field, None)
                     ledger.note(item, "cleanup", "Lokale Dateien entfernt.")
                 else:
                     self.data["jobs"].remove(item)
+                    if item.get("fingerprint") and not item["demo"]:
+                        gone = self.data.setdefault("discarded", [])
+                        gone.append(
+                            {"at": time.time(), "campaign": item["campaign"]["id"]}
+                        )
+                        del gone[:-2000]
                     # Time spent on a discarded clip still counts for its campaign.
                     if item.get("effort"):
                         lost = self.data.setdefault("lost_effort", {})
@@ -460,7 +522,7 @@ class Studio(Flow):
                 clip["last_export"] = str(target)
             self.save(self.data)
 
-    def change_hook(self, job, text, **updates):
+    def change_hook(self, job, text, *, inner=False, **updates):
         self.progress("Einstieg rendern")
         folder = self.folder(job)
         base = folder / job.get("base", "clip.mp4")
@@ -475,32 +537,40 @@ class Studio(Flow):
             updates["audit"] = quality.audit(
                 folder / name, dict(job, hook=text), self.root
             )
-        self.save(
-            job, hook=text, export=name, fingerprint=digest(folder / name), **updates
-        )
+        fingerprint = digest(folder / name)
+        if updates.get("audit"):
+            updates["audit"].update(
+                id=uuid.uuid4().hex,
+                at=time.time(),
+                fingerprint=fingerprint,
+                profile=job.get("brief_id"),
+                reason="Einstieg gerendert",
+            )
+        self.save(job, hook=text, export=name, fingerprint=fingerprint, **updates)
         self.refresh_findings(job)
         self.validate_release(job)
-        for previous in folder.glob("opening-*.mp4"):
-            if previous.name != name and re.fullmatch(
-                r"opening-[a-f0-9]{32}\.mp4", previous.name
-            ):
-                with suppress(OSError):
-                    previous.unlink()
+        if not inner:
+            self.revise(job, "Einstieg geändert" if text else "Einstieg entfernt")
 
-    def generate(self, job):
+    def generate(self, job, inner=False):
         """Titles, description and hook from the words that are really in the clip."""
-        self.progress("Lokale KI · Titel, Beschreibung und Einstieg")
-        data = editorial.local(
-            editorial.generate, job, self.history(), self.data.get("model", "")
-        )
+        label = "Cloud" if self.ai.external("draft") else "Lokale KI"
+        self.progress(label + " · Titel, Beschreibung und Einstieg")
+        with self.step(job, "draft"):
+            data = editorial.local(
+                editorial.generate,
+                job,
+                self.history() if self.data.get("learn", True) else [],
+                self.ai.engine("draft", job),
+            )
         data.update(
             revision=uuid.uuid4().hex,
             ai_error="",
             hook_error="",
-            hook_source="Lokale KI",
+            hook_source=label,
         )
         try:
-            self.change_hook(job, data["draft"]["hook"], **data)
+            self.change_hook(job, data["draft"]["hook"], inner=inner, **data)
         except Problem as exc:
             data["hook_error"] = str(exc)
             self.save(job, **data)
@@ -512,10 +582,24 @@ class Studio(Flow):
     def analyse(self, job, folder, source_hash):
         """Recognition and selection. The result survives a restart in plan.json."""
         started = time.monotonic()
-        _, transcript, clips, ranker = media.prepare(
-            folder, job, self.progress, report=self.report, source_hash=source_hash
-        )
+        with self.step(job, "recognition"):
+            info, transcript, clips, ranker = media.prepare(
+                folder, job, self.progress, report=self.report, source_hash=source_hash
+            )
         transcript = transcript or {}
+        minutes = sum(c["end"] - c["start"] for c in job.get("cuts") or []) or (
+            info.duration if info else 0
+        )
+        self.save(job, ai_estimate=round(self.ai.estimate(len(clips), minutes / 60)))
+        words = cutlist.label(transcript.get("words") or [])
+        if words:
+            words = self.second_hearing(job, folder, words, info)
+            clips = [cutlist.attach(c, words) for c in clips]
+            self.store.transcript(job["id"], words, job.get("source_ref"))
+            if job.get("use_ai") and not job["demo"]:
+                clips, ranker = self.evaluate_passages(
+                    job, clips, words, ranker, transcript
+                )
         ids = [job["id"], *(uuid.uuid4().hex for _ in clips[1:])]
         plan = {
             "transcript": {
@@ -533,6 +617,7 @@ class Studio(Flow):
         self.save(
             job,
             skipped=transcript.get("skipped", []),
+            words_total=len(words),
             wanted=job.get("count", 1),
             analysis_seconds=round(time.monotonic() - started, 1),
         )
@@ -553,6 +638,8 @@ class Studio(Flow):
     def render(self, job, source_hash=None):
         """Produce all clips of one order. Finished clips are skipped when it continues."""
         source_folder = self.folder(job)
+        self.running = job["id"]
+        self.cancelled.discard(job["id"])
         with self.lock:
             if not any(j is job for j in self.data["jobs"]):
                 self.data["jobs"].insert(0, job)
@@ -561,6 +648,7 @@ class Studio(Flow):
                 self.save(job, phase="rendering", error="")
         keep_source = False
         batch = [job]
+        self.save(job, wants=None)
         try:
             if job.get("logo"):
                 shutil.copyfile(self.logo(job), source_folder / "campaign.png")
@@ -571,8 +659,10 @@ class Studio(Flow):
                 if not (source_folder / "source.mp4").is_file():
                     if job["demo"]:
                         media.fixture(source_folder)
-                    else:
+                    elif job.get("source_id"):
                         media.fetch(job["source_id"], source_folder)
+                    else:
+                        raise sources.Missing(self.ask_source(job))
             else:
                 plan = self.analyse(job, source_folder, source_hash)
             transcript, clips, ranker = (
@@ -589,7 +679,8 @@ class Studio(Flow):
             shared = (
                 "campaign demo low high language tags exclude rules brief_id logo source_confirmed"
                 " is_20vc profile whisper rights use_ai auto_voice auto_hook speaker_zoom cache count"
-                " source_id voice_source voice_error auto source_name created"
+                " source_id voice_source voice_error auto source_name created source_ref source_sha ai_cap local_only"
+                " auto_fix auto_cut"
             ).split()
             batch = []
             with self.lock:
@@ -621,15 +712,19 @@ class Studio(Flow):
                 if item is None or item["phase"] != "rendering":
                     batch_meter.advance(index)
                     continue
+                self.checkpoint(job)
                 batch_meter.advance(index - 1)
                 self.stage_prefix = (
                     f"Clip {index}/{len(batch)} · " if len(batch) > 1 else ""
                 )
                 started = time.monotonic()
                 try:
-                    offline = self.produce(
-                        job, item, clip, transcript, ranker, source_folder, offline
-                    )
+                    with self.step(item, "produce", f"Clip {index}/{len(batch)}"):
+                        offline = self.produce(
+                            job, item, clip, transcript, ranker, source_folder, offline
+                        )
+                except Stop:
+                    raise
                 except Exception as exc:  # noqa: BLE001 - preserve other previews when one render fails
                     self.save(
                         item, phase="failed", error=self.message(exc), resumable=True
@@ -655,9 +750,27 @@ class Studio(Flow):
                     if len(batch) == 1
                     else f"{len(failures)} von {len(batch)} Clips fehlgeschlagen. Details in der Vorschau."
                 )
+        except Stop as exc:
+            # Finished clips stay finished. The rest continues where it stopped.
+            keep_source = True
+            for entry in batch:
+                if entry is not None and entry["phase"] == "rendering":
+                    self.save(
+                        entry,
+                        phase="waiting" if exc.pause else "failed",
+                        error="" if exc.pause else str(exc),
+                        resumable=True,
+                    )
+            if exc.pause:
+                return
+            raise Problem(str(exc)) from None
         except Exception as exc:
             # Missing models or a broken connection can be solved, wrong settings cannot.
-            keep_source = keep_source or not isinstance(exc, Problem)
+            keep_source = (
+                keep_source
+                or not isinstance(exc, Problem)
+                or isinstance(exc, sources.Missing)
+            )
             for entry in self.data["jobs"]:
                 if (entry is job or entry.get("batch") == job["id"]) and entry[
                     "phase"
@@ -672,12 +785,13 @@ class Studio(Flow):
         finally:
             self.report(None)
             self.stage_prefix = ""
+            self.running = None
+            self.cancelled.discard(job["id"])
             (source_folder / "campaign.png").unlink(missing_ok=True)
             if not keep_source:
                 for name in ("vocals.wav", "plan.json"):
                     (source_folder / name).unlink(missing_ok=True)
-                for file in source_folder.glob("source.*"):
-                    file.unlink(missing_ok=True)
+                self.retain(job, source_folder)
 
     def produce(self, job, item, clip, transcript, ranker, source_folder, offline):
         """One clip from selection to checked MP4. Returns a lasting AI outage, if any."""
@@ -688,17 +802,21 @@ class Studio(Flow):
             folder = self.folder(item)
         else:
             folder = self.allocate(item)
-        if isinstance(clip, dict) and clip.get("words"):
+        facts = clip if isinstance(clip, dict) else {}
+        if facts.get("context"):
+            self.save(item, surroundings=facts["context"])
+        if item.get("rendered") and self.intact(item):
+            # Only the texts were missing when the run stopped.
+            return self.complete(item, None, offline)
+        if facts.get("words"):
+            manual = (source_folder / "captions.srt").exists()
             correct = (
-                item.get("use_ai")
-                and not item["demo"]
-                and not (source_folder / "captions.srt").exists()
-                and not offline
+                item.get("use_ai") and not item["demo"] and not manual and not offline
             )
             if correct:
                 self.progress("Lokale KI · Schreibweisen mit dem Briefing abgleichen")
             clip, edits, warning = polish.prepare(
-                clip, item, self.data.get("model", ""), correct
+                clip, item, self.ai.engine("spelling", item), correct, manual=manual
             )
             if warning and ("nicht erreichbar" in warning or "ohne Antwort" in warning):
                 offline = warning
@@ -723,11 +841,19 @@ class Studio(Flow):
             fingerprint=original,
             hook="",
             revisions=0,
+            rendered=True,
+            range=[facts["start"], facts["end"]] if facts.get("end") else None,
+            window=facts.get("window"),
+            doubt=facts.get("doubt", ""),
         )
+        return self.complete(item, edit, offline)
+
+    def complete(self, item, edit, offline):
+        """Texts, opening, checks and the first revision of a rendered clip."""
         if item.get("use_ai") and not item["demo"]:
             if not offline:
                 try:
-                    self.generate(item)
+                    self.generate(item, inner=True)
                 except Problem as exc:
                     self.save(item, ai_error=str(exc))
                     if "nicht erreichbar" in str(exc) or "ohne Antwort" in str(exc):
@@ -743,6 +869,7 @@ class Studio(Flow):
                 self.change_hook(
                     item,
                     polish.fallback(item),
+                    inner=True,
                     hook_source="Lokaler Ersatz · vor Freigabe prüfen",
                     copy_review=None,
                 )
@@ -750,8 +877,16 @@ class Studio(Flow):
                 self.save(item, hook_error=str(exc))
         if item.get("audit_required") and not item.get("audit"):
             self.progress("Gerenderte MP4 prüfen")
-            self.save(item, audit=quality.audit(self.video_path(item), item, self.root))
+            self.save(item, audit=self.audit(item, "Erste Fassung"))
+        if self.ai.external("frames") and item.get("use_ai") and not item["demo"]:
+            # A failed check is stored as an open point and never stops the other clips.
+            with suppress(Problem):
+                self.inspect_frames(item)
         self.refresh_findings(item, edit)
+        self.revise(item, "Erste Fassung")
+        if item.get("auto_fix") and not item["demo"]:
+            self.repair(item)
+        self.save(item, rendered=False)
         return offline
 
     async def sync(self):
@@ -759,9 +894,11 @@ class Studio(Flow):
         async with remote.creator(self.vault) as session:
             items = await remote.campaigns(session)
             names = await remote.available(session)
+            own = [c for c in self.data["campaigns"] if c.get("manual")]
             self.save(
                 self.data,
-                campaigns=items,
+                campaigns=items + own,
+                tools=sorted(names),
                 synced=time.time(),
                 can_submit="create_my_submission" in names,
                 totals=None,
@@ -796,9 +933,28 @@ class Studio(Flow):
                     )
 
     async def current(self, job):
+        if job["campaign"].get("manual"):
+            if stale := self.unchecked(job):
+                raise Problem(stale)
+            return
         async with remote.creator(self.vault) as session:
-            # Newer versions store more details. Compare what was known when cutting.
-            known = job["campaign"]
+            # Compare what the campaign pays and asks for. Details of newer versions are extra.
+            known = {
+                k: v
+                for k, v in job["campaign"].items()
+                if k
+                in (
+                    "id",
+                    "name",
+                    "brief",
+                    "rate",
+                    "kind",
+                    "minimum",
+                    "cap",
+                    "least",
+                    "country_rates",
+                )
+            }
             if not any(
                 all(c.get(k) == v for k, v in known.items())
                 for c in await remote.campaigns(session)
@@ -814,9 +970,12 @@ class Studio(Flow):
             if not job.get("receipt") and time.time() - job["sent"] >= WINDOW:
                 raise Problem("30-Minuten-Fenster abgelaufen. Creator-Konto prüfen.")
             before = job.get("review")
+            action = None if job.get("receipt") else self.submitting(job)
             try:
                 result = await remote.submission(session, job)
             except remote.Refused as exc:
+                if action:
+                    self.store.settle_action(action, "refused")
                 # A refusal is final for its key. After an unclear error the key must stay.
                 if not job.get("receipt") and exc.code in (
                     "permission_denied",
@@ -824,7 +983,14 @@ class Studio(Flow):
                 ):
                     self.save(job, key=str(uuid.uuid4()))
                 raise
-            self.save(job, **result, phase="submitted")
+            except Exception:
+                if action:
+                    self.store.settle_action(action, "unclear")
+                raise
+            with self.store.transaction():
+                if action:
+                    self.store.settle_action(action, "confirmed", result)
+                self.save(job, **result, phase="submitted")
             if job["review"] != before:
                 text = f"Content Rewards: {job['review']}"
                 if job.get("review_reason"):
@@ -890,7 +1056,7 @@ class Studio(Flow):
                 and job["visibility"] == "public"
                 and job["paid"]
             ):
-                self.unpaused()
+                self.unpaused(job)
                 self.progress("Einreichung bestätigen")
                 return asyncio.run(self.receipt(job))
             if (
@@ -906,12 +1072,14 @@ class Studio(Flow):
             "YouTube bestätigt den öffentlichen, verarbeiteten Werbeclip noch nicht. Status erneut prüfen."
         )
 
-    def unpaused(self):
+    def unpaused(self, job=None):
         if self.data.get("paused"):
             raise Problem("Veröffentlichungen und Einreichungen sind pausiert.")
+        if job and (self.data.get("stopped") or {}).get(job["campaign"]["id"]):
+            raise Problem("Diese Kampagne ist angehalten. Unter Kampagnen fortsetzen.")
 
-    def publish(self, job, a):
-        self.unpaused()
+    def publish(self, job, a, approval=None):
+        self.unpaused(job)
         sponsored = job["campaign"]["id"] != "local"
         if not sponsored and "base_hash" not in job:
             raise Problem("Alte Vorschau mit Werbeeinblendung. Bitte neu schneiden.")
@@ -954,7 +1122,7 @@ class Studio(Flow):
             raise Problem("Offenen Briefing-Import zuerst bestätigen oder verwerfen.")
         if job.get("audit_required"):
             self.progress("Upload-Datei prüfen")
-            audit = quality.audit(path, job, self.root)
+            audit = self.audit(job, "Vor dem Versand")
             self.save(job, audit=audit)
             if audit["errors"]:
                 raise Problem(" ".join(audit["errors"]))
@@ -991,7 +1159,7 @@ class Studio(Flow):
             edit = None
             with suppress(Problem):
                 edit = rework.load(self.folder(job))
-            text["findings"] = findings.collect(text, edit)
+            text["findings"] = findings.collect(text, edit, self.similar_uploads(job))
             pending = self.problems(text, a.visibility)
             if pending:
                 raise Problem(" ".join(pending))
@@ -1011,19 +1179,43 @@ class Studio(Flow):
         if remote.channel(service)["id"] != a.channel:
             raise Problem("Kanal hat gewechselt. YouTube erneut verbinden.")
         # The pause also applies to an order that is already running.
-        self.unpaused()
-        self.save(
-            job,
-            phase="uploading",
-            approved_at=job.get("approved_at") or time.time(),
-            reconciled=None,
-            owner=a.channel,
-            sent=time.time(),
-            requested=a.visibility,
-            title=a.title,
-            description=a.description,
-            synthetic=a.synthetic,
-        )
+        self.unpaused(job)
+        # The intention is durable before the first byte leaves. A unique key refuses a second attempt.
+        with self.lock, self.store.transaction():
+            request = {
+                "title": a.title,
+                "description": a.description,
+                "visibility": a.visibility,
+                "paid": sponsored,
+                "synthetic": a.synthetic,
+                "submit": a.submit,
+                "profile": job.get("brief_id"),
+            }
+            if approval is None:
+                approval = self.store.approve(
+                    job["id"], job["fingerprint"], dict(request, channel=a.channel)
+                )
+            action = self.store.intend(
+                "upload",
+                job,
+                upload_key(a.channel, a.visibility, job["fingerprint"]),
+                a.channel,
+                request,
+                approval,
+            )
+            self.save(
+                job,
+                phase="uploading",
+                approved_at=job.get("approved_at") or time.time(),
+                approval=approval,
+                reconciled=None,
+                owner=a.channel,
+                sent=time.time(),
+                requested=a.visibility,
+                title=a.title,
+                description=a.description,
+                synthetic=a.synthetic,
+            )
         self.progress("YouTube-Upload")
         try:
             video = remote.upload(
@@ -1038,6 +1230,7 @@ class Studio(Flow):
             if not re.fullmatch(r"[A-Za-z0-9_-]{11}", video):
                 raise Problem("YouTube hat keine Video-ID bestätigt.")
         except Exception:
+            self.store.settle_action(action, "unclear")
             self.save(
                 job,
                 phase="uncertain",
@@ -1054,13 +1247,16 @@ class Studio(Flow):
             if a.submit:
                 self.submit(service, job, wait=True)
             return
-        self.save(
-            job,
-            video=video,
-            sent=time.time(),
-            phase="uploaded",
-            url="https://www.youtube.com/shorts/" + video,
-        )
+        with self.store.transaction():
+            self.store.settle_action(action, "confirmed", {"video": video})
+            self.store.revoke(job["id"], "used")
+            self.save(
+                job,
+                video=video,
+                sent=time.time(),
+                phase="uploaded",
+                url="https://www.youtube.com/shorts/" + video,
+            )
         self.log(job, "upload", f"Upload bestätigt · {a.visibility}", video=video)
         if job.get("release"):
             # An immediate upload also settles an appointment for the same clip.
@@ -1107,6 +1303,8 @@ class Studio(Flow):
             if not a.approved:
                 raise Problem("Leeren des Transkript-Caches bestätigen.")
             transcripts.clear(self.data.get("video_folder") or self.root)
+            with self.store.transaction() as db:
+                db.execute("delete from answers")
             return self.save(self.data, cache_cleared=time.time())
         if a.action == "cleanup":
             ids = set(a.ids).intersection((self.scan_result or {}).get("ids", []))
@@ -1149,6 +1347,8 @@ class Studio(Flow):
             return self.approve(parse(Plan, a.data))
         if a.action == "recheck_all":
             return self.recheck_all(str(a.data.get("campaign", "")))
+        if a.action == "rehearse":
+            return self.rehearse(str(a.data.get("campaign", "")))
         if a.action == "demo":
             job = new_job(LOCAL, True)
             self.allocate(job)
@@ -1172,6 +1372,12 @@ class Studio(Flow):
             "cuts": self.apply_cuts,
             "framing": self.set_framing,
             "fix_brand": self.fix_brand,
+            "fix": self.undo_fix,
+            "undo": self.undo,
+            "recut": self.recut,
+            "repair": self.start_repair,
+            "relisten": self.relisten,
+            "inspect": self.inspect_frames,
         }
         if a.action in edits or a.action == "recheck":
             if job["phase"] != "preview" or job["demo"] or job.get("removed"):
@@ -1193,6 +1399,9 @@ class Studio(Flow):
             if a.fingerprint != job["fingerprint"]:
                 raise Problem("Vorschau geändert. Erneut prüfen.")
             if a.action == "draft":
+                if job.get("draft"):
+                    # An explicit wish for new proposals must not return the stored answer.
+                    self.save(job, draft_round=job.get("draft_round", 0) + 1)
                 return self.generate(job)
             if a.action == "hook":
                 return self.change_hook(job, a.hook.strip(), hook_error="")
@@ -1219,6 +1428,12 @@ class Studio(Flow):
                 asyncio.run(self.receipt(job))
             return
         raise Problem("Aktion nicht verfügbar.")
+
+
+class Secret(BaseModel):
+    provider: Literal["openai", "anthropic"]
+    action: Literal["set", "test", "delete"]
+    key: SecretStr = SecretStr("")
 
 
 def new_job(campaign, demo=False):
@@ -1268,6 +1483,11 @@ def build(root):
         )
         return resp
 
+    @app.exception_handler(RequestValidationError)
+    async def invalid(_req, _exc):
+        # The standard answer repeats the input, which could contain a key.
+        return JSONResponse({"detail": "Bitte alle Eingaben prüfen."}, 422)
+
     @app.get("/")
     def index():
         return FileResponse(STATIC / "index.html")
@@ -1288,6 +1508,71 @@ def build(root):
             raise HTTPException(400, str(exc)) from None
         return {"saved": True}
 
+    @app.post("/secret")
+    def secret(s: Secret):
+        try:
+            known = studio.ai.secret(s.provider, s.action, s.key.get_secret_value())
+        except Problem as exc:
+            raise HTTPException(400, str(exc)) from None
+        except Exception:  # noqa: BLE001 - never repeat anything about the key
+            raise HTTPException(
+                400, "Geschützter Speicher nicht verfügbar. Nichts geändert."
+            ) from None
+        keys = dict(studio.data.get("keys") or {})
+        if s.action == "test":
+            keys[s.provider] = dict(keys.get(s.provider) or {}, **known)
+        else:
+            keys[s.provider] = known
+        studio.save(studio.data, keys=keys)
+        return {"saved": True}
+
+    @app.post("/source")
+    def source_again(job: str = Form(max_length=32), source: UploadFile = ...):
+        item = next((j for j in studio.data["jobs"] if j["id"] == job), None)
+        if not item:
+            raise HTTPException(404, "Clip nicht gefunden.")
+        if studio.running:
+            raise HTTPException(409, "Auftrag läuft noch.")
+        try:
+            studio.relink(item, source.file)
+        except Problem as exc:
+            raise HTTPException(400, str(exc)) from None
+        studio.error = ""
+        return {"saved": True}
+
+    @app.get("/history/{uid}")
+    def versions(uid: str):
+        job = next(
+            (j for j in studio.data["jobs"] if j["id"] == uid and not j.get("removed")),
+            None,
+        )
+        if not job:
+            raise HTTPException(404)
+        return {
+            "versions": studio.versions(job),
+            "steps": studio.store.steps(uid)[-40:],
+            "costs": studio.ai.budget.steps(uid),
+        }
+
+    @app.get("/frame/{uid}/{ms}")
+    def frame(uid: str, ms: int):
+        job = next(
+            (
+                j
+                for j in studio.data["jobs"]
+                if j["id"] == uid and j.get("fingerprint") and not j.get("removed")
+            ),
+            None,
+        )
+        if not job or not 0 <= ms <= 200000:
+            raise HTTPException(404)
+        try:
+            return Response(
+                seen.still(studio.video_path(job), ms / 1000), media_type="image/jpeg"
+            )
+        except (Problem, OSError):
+            raise HTTPException(404) from None
+
     @app.get("/edit/{uid}")
     def edit(uid: str):
         job = next((j for j in studio.data["jobs"] if j["id"] == uid), None)
@@ -1300,11 +1585,13 @@ def build(root):
         return {k: data[k] for k in ("duration", "words", "original", "shots")}
 
     @app.get("/video/{uid}")
-    def video(uid: str, version: Literal["", "variant", "scene"] = ""):
+    def video(
+        uid: str, version: Literal["", "variant", "scene"] = "", revision: str = ""
+    ):
         job = next(
             (
                 j
-                for j in studio.state()["jobs"]
+                for j in studio.data["jobs"]
                 if j["id"] == uid and j.get("fingerprint") and not j.get("removed")
             ),
             None,
@@ -1316,6 +1603,13 @@ def build(root):
             path = studio.folder(job) / ((job.get("variant") or {}).get("file") or "-")
         elif version == "scene":
             path = studio.folder(job) / "scene.mp4"
+        elif revision:
+            row = next(
+                (r for r in studio.store.revisions(uid) if r["id"] == revision), None
+            )
+            path = studio.folder(job) / (
+                row["body"]["job"].get("export") or "clip.mp4" if row else "-"
+            )
         if not path.is_file():
             raise HTTPException(
                 404, "Video nicht verfügbar. Laufwerk und Speicherort prüfen."
@@ -1385,7 +1679,18 @@ def build(root):
                     data,
                     logo.file.read() if logo else None,
                 )
-                studio.save(studio.data, profiles={**profiles, campaign: profile})
+                with studio.store.transaction() as db:
+                    # Every confirmed revision stays readable, the newest one is active.
+                    db.execute(
+                        "insert or replace into profiles values(?,?,?,?)",
+                        (
+                            profile["version"],
+                            campaign,
+                            json.dumps(profile),
+                            time.time(),
+                        ),
+                    )
+                    studio.save(studio.data, profiles={**profiles, campaign: profile})
             except Problem as exc:
                 raise HTTPException(400, str(exc)) from None
             if pending:
@@ -1412,6 +1717,10 @@ def build(root):
         whisper: Literal["auto", "small", "medium", "large-v3-turbo"] = Form("auto"),
         tags: str = Form("", max_length=400),
         exclude: str = Form("", max_length=500),
+        keep_days: int = Form(0),
+        auto_fix: bool = Form(True),
+        auto_cut: bool = Form(True),
+        ai_cap: float | None = Form(None, ge=0, le=1000),
         source_id: str = Form("", max_length=11),
         source: UploadFile | None = None,
         sub: UploadFile | None = None,
@@ -1456,8 +1765,12 @@ def build(root):
             source_id=source_id,
             tags=tags.strip(),
             exclude=exclude,
+            auto_fix=auto_fix,
+            auto_cut=auto_cut,
+            ai_cap=round(ai_cap * 1_000_000) if ai_cap is not None else None,
         )
         try:
+            job["keep_until"] = sources.expiry(keep_days)
             if studio.proposal and studio.proposal["campaign"] == campaign:
                 raise Problem(
                     "Offenen Briefing-Import zuerst bestätigen oder verwerfen."
@@ -1477,17 +1790,12 @@ def build(root):
                 if f:
                     if not f.size or f.size > mb * 1024**2:
                         raise HTTPException(400, f"Datei leer oder größer als {mb} MB.")
-                    with (folder / name).open("wb") as stream:
-                        if cache and not sub and f is (vocals or source):
-                            # Fingerprint the recognition input while copying it, without
-                            # another pass over multi-gigabyte source files.
-                            sha = hashlib.sha256()
-                            while chunk := f.file.read(1024**2):
-                                sha.update(chunk)
-                                stream.write(chunk)
-                            source_hash = sha.hexdigest()
-                        else:
-                            shutil.copyfileobj(f.file, stream)
+                    # Fingerprint while copying, without another pass over large files.
+                    sha, size = sources.copy(f.file, folder / name)
+                    if f is source:
+                        studio.register_source(job, sha, f.filename, size)
+                    if cache and not sub and f is (vocals or source):
+                        source_hash = sha
             job["source_hash"] = source_hash
             # The order is stored before any work starts and survives a restart.
             with studio.lock:
@@ -1495,11 +1803,12 @@ def build(root):
                 studio.save(studio.data)
                 if not studio.busy:
                     studio.start(studio.render, job, source_hash)
-        except OSError:
+        except Problem as exc:
             shutil.rmtree(folder, ignore_errors=True)
-            raise HTTPException(
-                400, "Datei konnte nicht gespeichert werden. Freien Speicher prüfen."
-            ) from None
+            raise HTTPException(400, str(exc)) from None
+        except OSError as exc:
+            shutil.rmtree(folder, ignore_errors=True)
+            raise HTTPException(400, sources.explain(exc)) from None
         except Exception:
             shutil.rmtree(folder, ignore_errors=True)
             raise

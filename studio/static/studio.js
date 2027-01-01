@@ -5,7 +5,13 @@ createApp({
     lanes:{production:'Produktion',publication:'Veröffentlichung',submission:'Einreichung',payment:'Vergütung'},
     modes:{guided:'Begleitet',batch:'Stapelbetrieb',rule:'Regelbetrieb'},
     proofLabels:{ok:'Erfüllt',open:'Offen',due:'Fällig',later:'Später',fail:'Nicht erfüllt'},
-    taskLabels:{unpause:'Fortsetzen',reconcile:'Abgleichen',resume:'Fortsetzen',submit:'Einreichen'},
+    impacts:{render:'Bild muss neu gerendert werden',source:'Quelle, Sprache oder Länge prüfen',text:'Texte und Untertitel prüfen',proof:'Nur Nachweise, kein neuer Schnitt'},
+    levels:{block:'Blockiert',check:'Prüfen',hint:'Hinweis'},kinds:{text:'Text',image:'Einzelbilder',audio:'Ton'},
+    stepNames:{recognition:'Ton erkennen',produce:'Clip erstellen',draft:'Texte entwerfen',check:'Text prüfen',edit:'Korrektur rendern',frames:'Bilder prüfen',evaluate:'Passagen bewerten',listen:'Erneut anhören'},
+    stepStates:{done:'fertig',running:'läuft',failed:'fehlgeschlagen',paused:'pausiert',cancelled:'abgebrochen',interrupted:'unterbrochen'},
+    guides:false,picture:'',past:null,border:{start:0,end:0},autoCut:true,autoFix:true,keepDays:0,sourceSize:0,aiCap:'',limitCurrency:'usd',aiForm:{enabled:false,allow:{},tasks:[]},
+    zone:Intl.DateTimeFormat().resolvedOptions().timeZone,
+    taskLabels:{unhalt:'Fortsetzen',unpause:'Fortsetzen',reconcile:'Abgleichen',resume:'Fortsetzen',submit:'Einreichen'},
     briefLine:0, termInput:'', aud:{languages:[],countries:''}, caption:null, captionSaved:'', shots:[], cutChoice:[], version:'', playhead:0,
     when:'', gap:60, picked:[], period:'all', lastTouch:0,
     autoVoice:true,speakerZoom:true,cache:true, editor:null, timed:false, logo:null, tagInput:'', renderTags:'',
@@ -16,6 +22,14 @@ createApp({
     uploaded:'Hochgeladen',submitted:'Eingereicht',uncertain:'Status unklar'}
   }),
   computed:{
+    budget(){return this.s.ai_view?.budget},
+    aiKey(){return JSON.stringify([this.s.ai_view?.enabled,this.s.ai_view?.allow,(this.s.ai_view?.tasks||[]).map(t=>[t.id,t.provider,t.model])])},
+    framesOn(){return this.s.ai_view?.enabled&&this.s.ai_view.tasks.some(t=>t.id==='frames'&&t.provider!=='none')&&!this.job?.rules?.local_only},
+    expectedClips(){return this.useCuts?this.chosen.length:this.count||10},
+    expectedMinutes(){return this.useCuts?this.audioLength/60:60},
+    expected(){return Object.values(this.s.ai_view?.units||{}).reduce((n,u)=>n+u.micro*(u.per==='minute'?this.expectedMinutes:this.expectedClips),0)},
+    sending(){const on=Object.keys(this.s.ai_view?.units||{});return (this.s.ai_view?.tasks||[]).filter(t=>on.includes(t.id)).map(t=>t.sends)},
+    revisionOf(){return this.past?.versions.find(v=>'rev:'+v.id===this.version)},
     active(){return this.s.profiles?.[this.cid]},
     ruleRows(){return this.s.rule_tables?.[this.proposal?'proposal':this.cid]?.rows||[]},
     unclear(){return this.s.rule_tables?.[this.proposal?'proposal':this.cid]?.unclear||[]},
@@ -38,7 +52,7 @@ createApp({
       const since=this.period==='all'?0:this.s.now-Number(this.period)*86400
       return this.s.jobs.filter(j=>j.video&&j.requested==='public'&&j.sent>=since)
     },
-    videoUrl(){return '/video/'+this.job.id+'?v='+(this.version==='variant'?this.job.variant?.file+'&version=variant':this.job.fingerprint)},
+    videoUrl(){return '/video/'+this.job.id+'?v='+(this.version.startsWith('rev:')?this.version+'&revision='+this.version.slice(4):this.version==='variant'?this.job.variant?.file+'&version=variant':this.job.fingerprint)},
     editKey(){return [this.job?.id,this.job?.base_hash].join('/')},
     captionChanged(){return !!this.caption&&JSON.stringify(this.caption)!==this.captionSaved},
     cutsChanged(){return [...this.cutChoice].sort().join()!==(this.job?.suggestions||[]).filter(c=>c.applied).map(c=>c.id).sort().join()},
@@ -102,8 +116,16 @@ createApp({
     's.audience':{deep:true,handler(a){
       this.aud={languages:[...(a?.languages||[])],countries:Object.entries(a?.countries||{}).slice(0,12).map(([c,v])=>c+' '+v).join(', ')}
     }},
+    aiKey:{immediate:true,handler(){
+      const v=this.s.ai_view
+      if(v)this.aiForm={enabled:v.enabled,allow:{...v.allow},tasks:v.tasks.map(t=>({...t,pick:t.provider+'|'+t.model}))}
+    }},
+    'budget.limit.currency'(v){this.limitCurrency=v||'usd'},
     editKey:{immediate:true,handler(){
       this.caption=null
+      this.past=null
+      this.picture=''
+      this.border={start:this.job?.range?.[0]??0,end:this.job?.range?.[1]??0}
       this.version=''
       this.shots=JSON.parse(JSON.stringify(this.job?.shots||[]))
       this.cutChoice=(this.job?.suggestions||[]).filter(c=>c.applied).map(c=>c.id)
@@ -125,9 +147,79 @@ createApp({
     normal(rules){
       if(!rules)return rules
       return {...rules,terms:rules.terms||[],countries:rules.countries||[],share:rules.share||0,likes:!!rules.likes,
-        platforms:rules.platforms||[],external_approval:!!rules.external_approval,deadline:rules.deadline||''}
+        persons:rules.persons||[],aliases:rules.aliases||[],banned:rules.banned||[],reference_url:rules.reference_url||'',source_url:rules.source_url||'',
+        cut_notes:rules.cut_notes||'',local_only:!!rules.local_only,platforms:rules.platforms||[],external_approval:!!rules.external_approval,deadline:rules.deadline||''}
     },
-    openPoints(j){return (j.findings||[]).filter(f=>f.level==='block'||!j.seen?.[f.id])},
+    openPoints(j){return (j.findings||[]).filter(f=>f.level==='block'||f.level==='check'&&!j.seen?.[f.id])},
+    usd(micro){const v=(micro||0)/1e6;return new Intl.NumberFormat('de-DE',{style:'currency',currency:'USD',maximumFractionDigits:v&&v<0.1?4:2}).format(v)},
+    num4(n){return (n||0).toLocaleString('de-DE',{maximumFractionDigits:4})},
+    size(n){return n>=1073741824?this.num(n/1073741824)+' GB':this.num(n/1048576)+' MB'},
+    listOf(event){return event.target.value.split(',').map(t=>t.trim()).filter(Boolean)},
+    taskName(id){return this.s.ai_view?.tasks.find(t=>t.id===id)?.label||id},
+    estimateOf(id){return this.s.jobs.find(j=>j.id===id)?.ai_estimate},
+    batchName(id){const j=this.s.jobs.find(j=>j.id===id);return j?j.campaign.name+' · '+this.stamp(j.created):'Gelöschter Auftrag'},
+    storageOf(job){return this.s.storage?.kept.find(k=>k.job===(job.batch||job.id))},
+    cancel(id){if(confirm('Auftrag nach dem laufenden Schritt abbrechen? Fertige Clips bleiben erhalten, der Rest lässt sich fortsetzen.'))this.quick('cancel',id)},
+    async loadHistory(){
+      const id=this.job.id,r=await fetch('/history/'+id)
+      if(r.ok&&this.job?.id===id)this.past=await r.json()
+    },
+    confirmFinding(f){
+      const undo=!!this.job.seen?.[f.id],data={finding:f.id,undo}
+      if(f.needs_reason&&!undo){
+        data.reason=prompt('Warum ist das hier in Ordnung? Die Begründung steht im Verlauf.')
+        if(!data.reason?.trim())return
+      }
+      this.quick('seen',this.job.id,data)
+    },
+    async takeHeard(){
+      const words=this.job.heard_again.words
+      await this.loadCaptions()
+      if(!this.caption)return
+      this.caption=[...this.caption,...words.map(w=>({w:w.w,s:w.s,e:w.e}))].sort((a,b)=>a.s-b.s)
+    },
+    sendSource(event){
+      const file=event.target.files[0]
+      if(!file)return
+      const data=new FormData()
+      data.set('job',this.job.id)
+      data.set('source',file)
+      this.send('source',data)
+      event.target.value=''
+    },
+    async addCampaign(event){
+      const f=new FormData(event.target),data={name:f.get('name'),url:f.get('url'),brief:f.get('brief'),membership:f.get('membership'),currency:f.get('currency').toLowerCase()}
+      if(f.get('rate'))data.rate=Math.round(Number(f.get('rate'))*100)
+      if(await this.quick('campaign','',data))event.target.reset()
+    },
+    async secret(provider,action,key=''){
+      this.error=''
+      try{
+        const r=await fetch('/secret',{method:'POST',headers:{'X-Studio':this.s.token,'Content-Type':'application/json'},body:JSON.stringify({provider,action,key})})
+        if(!r.ok){this.error=(await r.json()).detail;return false}
+        await this.poll()
+        return true
+      }catch{this.error='Studio nicht erreichbar.';return false}
+    },
+    async saveKey(provider,event){
+      const field=event.target.elements.key,value=field.value
+      // The field is emptied before anything else can read it.
+      field.value=''
+      await this.secret(provider,'set',value)
+    },
+    removeKey(p){if(confirm('Schlüssel für '+p.label+' löschen? YouTube und Content Rewards bleiben verbunden.'))this.secret(p.id,'delete')},
+    saveLimit(event){
+      const f=new FormData(event.target),data={amount:Number(f.get('amount')),currency:this.limitCurrency,period:f.get('period'),confirmed:f.has('confirmed')}
+      if(data.currency==='eur')Object.assign(data,{rate:Number(f.get('rate')),rate_source:f.get('rate_source'),rate_date:f.get('rate_date')})
+      this.quick('limit','',data)
+    },
+    saveAI(){
+      const tasks=Object.fromEntries(this.aiForm.tasks.map(t=>{const [provider,model]=t.pick.split('|');return [t.id,{provider,model}]}))
+      const cloud=this.aiForm.tasks.filter(t=>!/^(local|none)\|/.test(t.pick))
+      if(this.aiForm.enabled&&cloud.length&&!confirm('An OpenAI werden gesendet:\n\n'+cloud.map(t=>'• '+t.label+': '+t.sends).join('\n')+'\n\nEinschalten?'))return
+      this.quick('ai','',{enabled:this.aiForm.enabled,allow:this.aiForm.allow,tasks})
+    },
+    clarifyCost(id,event){const f=new FormData(event.target);this.quick('clarify_cost',id,{amount:Number(f.get('amount')),note:f.get('note')})},
     privateBlockers(j){return [...(this.s.checks?.[j.id]||[]),...this.openPoints(j).map(f=>f.title)]},
     reviewOf(j){const r=j.copy_review;return !!r?.text&&r.title===j.title&&r.description===j.description&&r.hook===(j.hook||'')},
     campaignOf(id){return this.s.campaigns.find(c=>c.id===id)||{name:id}},
@@ -196,6 +288,7 @@ createApp({
     openTask(t){if(t.campaign)this.cid=t.campaign;if(t.job&&t.tab==='Prüfbereich')this.selected=t.job;this.tab=t.tab},
     doTask(t){
       if(t.action==='unpause')return this.quick('pause','',{on:false})
+      if(t.action==='unhalt')return this.quick('halt','',{on:false})
       if(t.action==='submit')return this.submit(t.job)
       this.act(t.action,{job:t.job})
     },
@@ -297,7 +390,7 @@ createApp({
       data.set('revision',this.spec.id)
       if(discard)data.set('discard','true')
       else{
-        if(!confirm('Geprüftes Profil für '+this.campaign.name+' speichern?'+(this.active&&this.dirty?' Bei neuen Regeln oder neuem Logo müssen alte Vorschauen neu geschnitten werden.':'')))return
+        if(!confirm('Geprüftes Profil für '+this.campaign.name+' speichern?'+(this.active&&this.dirty?' Alte Vorschauen danach gegen das neue Profil prüfen. Neu gerendert wird nur, wenn sich Bild oder Untertitel ändern.':'')))return
         data.set('confirmed','true')
         data.set('data',JSON.stringify(this.editor))
         if(this.logo)data.set('logo',this.logo)
@@ -305,7 +398,7 @@ createApp({
       this.send('profile',data)
     },
     fmt(n){return n.toLocaleString('de-DE')},
-    stamp(t){return new Date(t*1000).toLocaleString('de-DE',{dateStyle:'short',timeStyle:'short'})},
+    stamp(t){return new Date(t*1000).toLocaleString('de-DE',{day:'2-digit',month:'2-digit',year:'2-digit',hour:'2-digit',minute:'2-digit',timeZoneName:'short'})},
     left(j){return Math.max(0,Math.ceil((j.sent+1800-this.s.now)/60))},
     amount(v,c){return c==='usd'?new Intl.NumberFormat('de-DE',{style:'currency',currency:'USD'}).format(v/100):v+' '+c+' (kleinste Einheit)'},
     rate(c){return c.country_rates?'Vergütung nach Land':c.rate?this.amount(c.rate.value,c.rate.currency)+(c.kind==='cpm'?' / 1.000':' / Post'):(c.kind||'')},
@@ -384,12 +477,16 @@ createApp({
       const edited=this.job?.phase==='preview'&&(this.draftTitle!==(this.job.title||'')||this.draftDescription!==(this.job.description||'')||this.changedHook)
       if(!confirm((edited?'Ungespeicherte Änderungen gehen verloren. ':'')+'Schnittplatz leeren und Eingaben zurücksetzen? Gespeicherte Clips und Verbindungen bleiben erhalten.'))return
       Object.assign(this,{cid:'local',selected:'blank',file:'',online:false,profile:'speech',whisper:'auto',
-        count:1,autoVoice:true,speakerZoom:true,useAI:true,vis:'private',draftTitle:'',draftDescription:'',hook:'',error:'',resetKey:this.resetKey+1})
+        count:1,keepDays:0,autoCut:true,autoFix:true,aiCap:'',sourceSize:0,autoVoice:true,speakerZoom:true,useAI:true,vis:'private',draftTitle:'',draftDescription:'',hook:'',error:'',resetKey:this.resetKey+1})
     },
     render(event){
       if(this.dirty||this.cutError)return
       const form=new FormData(event.target)
       form.set('cache',String(this.cache))
+      form.set('auto_cut',String(this.autoCut))
+      form.set('auto_fix',String(this.autoFix))
+      form.set('keep_days',String(this.keepDays))
+      if(this.aiCap!==''&&this.aiCap!=null)form.set('ai_cap',String(this.aiCap))
       form.set('auto_voice',String(this.cid!=='local'&&this.autoVoice))
       form.set('speaker_zoom',String(this.profile==='speech'&&this.speakerZoom))
       if(this.active){

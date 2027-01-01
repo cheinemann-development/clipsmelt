@@ -11,11 +11,12 @@
 <header><div class="wrap bar">
 <div class="brand"><svg viewBox="0 0 36 36" aria-hidden="true"><rect width="36" height="36" rx="10" fill="#b5f96a"/><path d="M10 8L28 18 10 28V21L16 18 10 15Z" fill="#121610"/></svg> ClipSmelt <small>Studio</small></div>
 <nav><button v-for="n in tabs" :class="{active:tab===n}" @click="tab=n">{{n}}<b v-if="counts[n]" class="count">{{counts[n]}}</b></button></nav>
-<span class="status"><i></i> Lokal · CPU</span>
+<span class="status"><i></i> {{s.ai_view?.enabled?'Lokal · Cloud-KI erlaubt':'Lokal · Cloud aus'}}</span>
 </div></header>
 <main class="wrap">
 <div class="line heading"><div><small class="eyebrow">YOUTUBE SHORTS</small><h1>{{tab}}</h1></div>
 <div class="chips"><button @click="quick('pause','',{on:!s.paused})" :class="{primary:s.paused}" :aria-pressed="!!s.paused">{{s.paused?'▶ Veröffentlichungen fortsetzen':'⏸ Alle Veröffentlichungen pausieren'}}</button>
+<button @click="quick('halt','',{on:!s.halted})" :class="{primary:s.halted}" :aria-pressed="!!s.halted">{{s.halted?'▶ Produktion fortsetzen':'⏸ Produktion pausieren'}}</button>
 <button @click="sync" :disabled="busy">↻ Content Rewards abgleichen</button></div></div>
 <section v-if="s.busy&&s.meter" class="notice work-meter" aria-label="Fortschritt">
 <div class="line"><strong>{{s.busy}}</strong><b>{{s.meter.percent}} %</b></div>
@@ -26,7 +27,11 @@
 <small>{{clock(s.meter.elapsed)}} vergangen · {{s.meter.phase}} {{s.meter.eta===null?'· Restzeit wird ermittelt':s.meter.eta===0?'abgeschlossen':'· noch ca. '+clock(s.meter.eta)}}</small>
 </div></section>
 <div role="status" v-else-if="busy" class="notice"><span class="pulse"></span>{{exporting?'MP4 speichern':s.busy||'Übertragen'}} … <strong v-if="s.brief_elapsed!=null">{{elapsed(s.brief_elapsed)}}</strong></div>
+<div v-if="s.work" class="notice line"><small>Schritt · {{s.work.label}} · {{clock(s.work.elapsed)}} vergangen · {{s.work.eta==null?'Restzeit noch unbekannt':'noch ca. '+clock(s.work.eta)}}</small>
+<button v-if="s.work.order" type="button" class="link" @click="cancel(s.work.order)">Nach diesem Schritt abbrechen</button></div>
 <div role="alert" v-if="error||s.error" class="notice bad">{{error||s.error}}</div>
+<div v-if="s.notice" class="notice warn">{{s.notice}}</div>
+<div v-if="s.halted" class="notice warn">Die Produktion ist pausiert. Der laufende Schritt wird beendet, danach startet kein Schnitt und keine Cloud-Anfrage.</div>
 <div v-if="s.paused" class="notice warn">Uploads und Einreichungen sind pausiert. Schnitt und Prüfung laufen weiter.</div>
 
 <template v-if="tab==='Übersicht'">
@@ -34,7 +39,8 @@
 <div><small>Zu erledigen</small><b>{{(s.tasks||[]).length}}</b></div>
 <div><small>Bereit zur Sichtung</small><b>{{readyCount}}</b></div>
 <div><small>Geplante Uploads</small><b>{{planned.length}}</b><small v-if="planned.length">Nächster {{stamp(planned[0].release.at)}}</small></div>
-<div><small>Konto · Gutgeschrieben</small><b>{{totals('paid')}}</b><small v-if="s.totals">Offen {{totals('pending')}}</small></div>
+<div><small>Bestätigt gutgeschrieben</small><b>{{totals('paid')}}</b><small v-if="s.totals">Noch nicht ausgezahlt {{totals('pending')}}</small></div>
+<div><small>Cloud-Budget frei</small><b>{{budget?.limit?usd(budget.left):'Aus'}}</b><small>{{budget?.limit?usd(budget.used)+' verwendet oder reserviert · '+budget.period:'Keine Cloud-Kosten möglich'}}</small></div>
 </section>
 <div class="grid">
 <section class="panel"><h2>Was braucht heute meine Aufmerksamkeit?</h2>
@@ -46,7 +52,7 @@
 </section>
 <section class="panel"><h2>Auftragsliste</h2>
 <p v-if="!queue.length">Keine laufenden oder wartenden Aufträge.</p>
-<div v-for="j in queue" :key="j.id" class="task"><div><strong>{{j.campaign.name}}</strong><p>{{phases[j.phase]}}{{j.total>1?' · Clip '+j.position+'/'+j.total:''}} · seit {{stamp(j.created)}}</p></div></div>
+<div v-for="j in queue" :key="j.id" class="task"><div><strong>{{j.campaign.name}}</strong><p>{{phases[j.phase]}}{{j.total>1?' · Clip '+j.position+'/'+j.total:''}} · seit {{stamp(j.created)}}</p></div><button v-if="j.phase==='waiting'" class="link" @click="cancel(j.id)">Abbrechen</button></div>
 <h3 v-if="planned.length">Nächste Veröffentlichungen</h3>
 <div v-for="j in planned" :key="j.id" class="task"><div><strong>{{j.title}}</strong><p>{{stamp(j.release.at)}} · {{j.release.visibility==='public'?'Öffentlich':'Privat'}}</p></div>
 <button class="link" @click="quick('withdraw',j.id)">Zurücknehmen</button></div>
@@ -64,11 +70,20 @@
 <button class="link" :disabled="busy||!s.analytics" @click="act('audience')">Aus YouTube Analytics übernehmen</button></div></div>
 <div class="panel"><div class="line"><h2>Kampagnen im Vergleich</h2><small v-if="s.synced">Abruf {{stamp(s.synced)}} · {{s.can_submit?'Einreichung verfügbar':'Kein Schreibzugriff erkannt'}}</small></div>
 <p>Zuerst zählt die Eignung, danach die Vergütung innerhalb derselben Währung. Ab fünf eigenen Messwerten ersetzt der erwartete Ertrag den beworbenen Satz. Beitritte und neue Angebote laufen über <a href="https://contentrewards.com" target="_blank" rel="noopener">Content Rewards ↗</a>.</p>
+<details><summary>Kampagne von Hand erfassen</summary><form @submit.prevent="addCampaign"><p>Für Kampagnen ohne lesbare Schnittstelle. Content Rewards bietet keine Suche und keinen Beitritt für Apps an. Solche Kampagnen werden immer von Hand eingereicht.</p>
+<label>Name<input name="name" minlength="2" maxlength="120" required></label>
+<label>Link beim Anbieter<input name="url" type="url" pattern="https://.*" placeholder="https://" maxlength="400"></label>
+<div class="fields"><label>Teilnahme<select name="membership"><option value="joined">Beigetreten</option><option value="invited">Eingeladen</option><option value="available">Verfügbar</option></select></label>
+<label>Je 1.000 Aufrufe<input name="rate" type="number" min="0" step="0.01"></label><label>Währung<input name="currency" value="USD" maxlength="3"></label></div>
+<label>Kurzbeschreibung<textarea name="brief" rows="3" maxlength="8000"></textarea></label><button class="wide">Kampagne hinzufügen</button></form></details>
 <p v-if="!s.campaigns.length">{{s.synced?'Keine aktiven YouTube-Kampagnen gefunden.':'Mit Content Rewards abgleichen, um deine Kampagnen zu laden.'}}</p>
 <article v-for="(f,i) in s.fits" :key="f.id" class="campaign">
 <div class="line"><div><h3>{{i+1}}. {{campaignOf(f.id).name}}</h3><b>{{rate(campaignOf(f.id))}}</b></div>
 <span class="badge" :class="f.state">{{f.state==='ok'?'Geeignet':f.state==='open'?'Offene Punkte':'Ungeeignet'}}</span></div>
+<p v-if="s.stopped?.[f.id]" class="warn"><strong>Angehalten.</strong> Keine Veröffentlichung und keine Einreichung für diese Kampagne.</p>
 <ul><li v-for="r in f.reasons">{{r}}</li></ul>
+<p v-if="campaignOf(f.id).manual">Von Hand erfasst · zuletzt geprüft {{stamp(campaignOf(f.id).checked)}} · <a v-if="campaignOf(f.id).url" :href="campaignOf(f.id).url" target="_blank" rel="noopener noreferrer">Beim Anbieter öffnen ↗</a>
+<button class="link" @click="quick('campaign_checked',f.id)">Heute aktiv und unverändert</button> <button class="link warn" @click="quick('campaign_remove',f.id)">Entfernen</button></p>
 <p v-if="f.estimate">{{f.estimate.text}}</p>
 <details><summary>Alle Bedingungen</summary><div v-for="c in f.checks" class="rule"><span>{{c.label}}</span><b :class="c.state">{{c.text}}</b></div>
 <p v-if="campaignOf(f.id).minimum">Mindestens {{fmt(campaignOf(f.id).minimum)}} Aufrufe für eine Vergütung.</p><p v-if="campaignOf(f.id).least">Ausgezahlt wird ab {{amount(campaignOf(f.id).least.value,campaignOf(f.id).least.currency)}} je Clip.</p><p v-for="g in campaignOf(f.id).country_rates?.groups">{{g.countries.join(', ')}} · {{amount(g.rate.value,g.rate.currency)}} je 1.000 Aufrufe</p><p v-if="campaignOf(f.id).country_rates?.other">Übrige Länder · {{amount(campaignOf(f.id).country_rates.other.value,campaignOf(f.id).country_rates.other.currency)}}</p><p v-if="campaignOf(f.id).cap">Höchstens {{amount(campaignOf(f.id).cap.value,campaignOf(f.id).cap.currency)}} je Clip.</p></details>
@@ -89,8 +104,12 @@
 <label class="check"><input type="checkbox" name="submit" :checked="policyOf(f.id).submit">Nach der Veröffentlichung direkt einreichen</label>
 <label class="check"><input type="checkbox" name="confirmed">Ich habe die Rechte am Material im Ordner geprüft und gebe die Veröffentlichung auf {{s.channel?.name||'meinem Kanal'}} innerhalb dieser Grenzen frei.</label>
 <small>Unklare Befunde, geänderte Regeln, fehlende Freigaben und ungewisse Uploads halten den Clip an.</small></template>
-<button class="wide">Betriebsart speichern</button></form></details>
-<div class="chips"><button class="primary" @click="cid=f.id;tab='Schnittplatz'">{{s.profiles?.[f.id]?'Clips erstellen':'Briefing einlesen'}} →</button>
+<button class="wide">Betriebsart speichern</button></form>
+<template v-if="policyOf(f.id).mode==='rule'"><p>Unbeaufsichtigte Veröffentlichungen sind in dieser Version nicht freigeschaltet. Der Probelauf zeigt, was geplant würde. Er sendet nichts.</p>
+<button type="button" :disabled="busy" @click="act('rehearse',{data:{campaign:f.id}})">Probelauf starten</button>
+<div v-if="s.rehearsals?.[f.id]"><p>Probelauf vom {{stamp(s.rehearsals[f.id].at)}}</p><p v-if="!s.rehearsals[f.id].rows.length">Keine fertigen Clips.</p>
+<div v-for="r in s.rehearsals[f.id].rows" :key="r.job" class="rule"><span>{{r.title}}</span><b :class="r.at?'ok':'open'">{{r.at?'Wäre geplant für '+stamp(r.at):r.reasons[0]}}</b></div></div></template></details>
+<div class="chips"><button @click="quick('stop',f.id,{on:!s.stopped?.[f.id]})">{{s.stopped?.[f.id]?'Kampagne fortsetzen':'Kampagne anhalten'}}</button><button class="primary" @click="cid=f.id;tab='Schnittplatz'">{{s.profiles?.[f.id]?'Clips erstellen':'Briefing einlesen'}} →</button>
 <button v-if="outdatedClips(f.id)" :disabled="busy" @click="act('recheck_all',{data:{campaign:f.id}})">{{outdatedClips(f.id)}} Clips gegen neues Profil prüfen</button></div>
 </article></div></section>
 
@@ -120,7 +139,7 @@
 <p v-if="unclear.length" class="warn">Ohne Textstelle im Briefing · {{unclear.join(', ')}}. Bitte prüfen und abhaken.</p>
 <div v-for="(name,phase) in s.phases" :key="phase"><strong class="phase">{{name}}</strong>
 <div v-for="r in ruleRows.filter(r=>r.phase===phase)" :key="r.field" class="rule">
-<span>{{r.label}}</span><b>{{r.value}}</b>
+<span>{{r.label}}</span><b>{{r.value}}<small v-if="r.origin!=='briefing'" :class="{warn:r.origin==='default'&&!editor.checked.includes(r.field)}"> · {{r.origin==='user'?'von dir ergänzt':'Standardwert'}}</small></b>
 <button v-if="r.source" type="button" class="link" @click="briefLine=r.source.line">Zeile {{r.source.line}}</button>
 <label v-else class="check inline"><input type="checkbox" :value="r.field" v-model="editor.checked">geprüft</label>
 <small v-if="r.source&&briefLine===r.source.line" class="quote">„{{r.source.quote}}“</small></div></div>
@@ -128,11 +147,13 @@
 </span></pre></details></details>
 <div v-if="spec.conflicts?.length"><strong class="phase">Vorab klären</strong>
 <div v-for="c in spec.conflicts" :key="c" class="rule"><span class="wide-cell" :class="{warn:!active?.clarified?.[c]}">{{c}}</span>
+<small v-for="q in spec.conflict_sources?.[c]" :key="q.line" class="quote">Zeile {{q.line}} · „{{q.quote}}“</small>
 <small v-if="active?.clarified?.[c]">Geklärt · {{active.clarified[c].note}}</small>
 <button v-else-if="!proposal&&active" type="button" class="link" @click="clarify(c)">Als geklärt notieren</button></div></div>
 <details v-if="proposal?.changes" open><summary>Änderungen gegenüber dem gespeicherten Profil</summary>
 <p v-if="!proposal.changes.rules.length&&!proposal.changes.lines.length">Keine Unterschiede gefunden.</p>
-<div v-for="c in proposal.changes.rules" :key="c.field" class="rule"><span>{{c.label}}</span><b><del>{{c.old}}</del> → {{c.new}}</b></div>
+<div v-for="c in proposal.changes.rules" :key="c.field" class="rule"><span>{{c.label}}</span><b><del>{{c.old}}</del> → {{c.new}}</b><small>{{impacts[c.impact]}}</small></div>
+<p v-if="jobs.some(j=>j.campaign.id===cid&&j.phase==='preview')">Betroffene Vorschauen · {{jobs.filter(j=>j.campaign.id===cid&&j.phase==='preview').length}}</p>
 <pre v-if="proposal.changes.lines.length" class="brief"><span v-for="l in proposal.changes.lines" :class="l[0]==='+'?'plus':'minus'">{{l}}
 </span></pre></details>
 </template>
@@ -145,6 +166,14 @@
 <label>Pflicht-Tags<input v-model="tagInput" @input="editor.rules.tags=$event.target.value.split(/[\s,]+/).filter(Boolean)" maxlength="400"></label>
 <label>Wörterbuch · Marken, Personen, Produkte<input v-model="termInput" @input="editor.rules.terms=$event.target.value.split(',').map(t=>t.trim()).filter(Boolean)" placeholder="Higgsfield, 20VC, Harry Stebbings"></label>
 <small>Mit Komma trennen. Abweichende Schreibweisen werden korrigiert oder gemeldet.</small>
+<label>Bestätigte Falschschreibungen<input :value="editor.rules.aliases.join(', ')" @change="editor.rules.aliases=listOf($event)" placeholder="Hicksfield=Higgsfield"></label>
+<label>Personen<input :value="editor.rules.persons.join(', ')" @change="editor.rules.persons=listOf($event)" placeholder="Harry Stebbings"></label>
+<label>Sperrbegriffe<input :value="editor.rules.banned.join(', ')" @change="editor.rules.banned=listOf($event)" placeholder="Durch Kommas trennen"></label>
+<label>Freigegebene Originalquelle · Link zur Dokumentation<input v-model.trim="editor.rules.source_url" placeholder="https://" maxlength="400"></label>
+<label>Referenz zur zeitlichen Orientierung<input v-model.trim="editor.rules.reference_url" placeholder="https://" maxlength="400"></label>
+<small>Links werden nie automatisch geöffnet. Eine Referenz ist keine Nutzungserlaubnis.</small>
+<label>Schnittanweisungen<textarea rows="2" v-model="editor.rules.cut_notes" maxlength="900"></textarea></label>
+<label class="check"><input type="checkbox" v-model="editor.rules.local_only">Nur auf diesem Rechner verarbeiten, keine Cloud-KI</label>
 <label class="check"><input type="checkbox" v-model="editor.rules.file_only">Nur freigegebene Originaldatei</label>
 <label class="check"><input type="checkbox" v-model="editor.rules.hook">Eigener Einstieg in den ersten 2 Sekunden</label>
 <label class="check"><input type="checkbox" v-model="editor.rules.manual">Manuell einreichen</label>
@@ -191,7 +220,7 @@
 <div class="line"><label class="inline">Quelle</label><button v-if="!spec?.rules.file_only&&!isPodcast(campaign)" type="button" class="link" @click="online=!online">{{online?'Datei auswählen':'YouTube-ID verwenden'}}</button></div>
 <div class="drop" v-if="!online">
 <span>{{file||'Video hier ablegen oder auswählen'}}</span>
-<small>MP4, MOV oder WebM · bis 4 GB</small><input type="file" name="source" accept="video/*" aria-label="Video" required @change="file=$event.target.files[0]?.name">
+<small>MP4, MOV oder WebM · bis 4 GB</small><input type="file" name="source" accept="video/*" aria-label="Video" required @change="file=$event.target.files[0]?.name;sourceSize=$event.target.files[0]?.size||0">
 </div>
 <label v-else>YouTube-Video-ID<input required name="source_id" pattern="[A-Za-z0-9_-]{11}" placeholder="11 Zeichen"></label>
 <label class="check" v-if="active?.rules.file_only" :key="specKey"><input type="checkbox" required name="original" value="true">Das ist die freigegebene Originaldatei. Zeitversatz geprüft.</label>
@@ -235,10 +264,20 @@
 </details>
 <div class="ai-box">
 <label class="check"><input type="checkbox" name="use_ai" value="true" v-model="useAI"><strong>{{s.magnitude?'Magnitude':'Lokale KI'}} · Untertitel prüfen und Einstieg erstellen</strong></label>
-<p v-if="useAI">Whisper-Schreibweisen mit dem Briefing abgleichen, fünf Titel, Beschreibung und Hashtags entwerfen und den Einstieg für zwei Sekunden einblenden. Die KI erhält nur Text. Eigene Untertiteldateien bleiben von der KI-Korrektur ausgenommen.</p>
+<p v-if="useAI">Whisper-Schreibweisen mit dem Briefing abgleichen, Passagen bewerten, fünf Titel, Beschreibung und Hashtags entwerfen und den Einstieg für zwei Sekunden einblenden. Das lokale Modell erhält nur Text. Cloud-Aufgaben laufen nur nach deiner Freigabe unter Verbindungen. Eigene Untertiteldateien bleiben von der KI-Korrektur ausgenommen.</p>
 <p v-if="cid==='local'">Eigenes Video · ohne Werbekennzeichnung · privater Testupload</p>
 <p v-else>Kampagnenclip · mit Werbekennzeichnung im Bild und auf YouTube</p>
 </div>
+<label class="check"><input type="checkbox" v-model="autoCut">Eindeutige Fehlstarts automatisch kürzen</label>
+<label class="check"><input type="checkbox" v-model="autoFix">Eindeutige Schreibfehler nach der Prüfung automatisch korrigieren, höchstens zwei Runden</label>
+<label>Projektkopie des Originals für spätere Schnitte<select v-model.number="keepDays"><option :value="0">Nach dem Schnitt löschen</option><option :value="1">1 Tag behalten</option><option :value="7">7 Tage behalten</option><option :value="30">30 Tage behalten</option></select></label>
+<small v-if="sourceSize">{{keepDays?'Belegt '+size(sourceSize)+' bis '+stamp(s.now+keepDays*86400)+'.':'Spätere Neuschnitte fragen nach derselben Datei und vergleichen die Prüfsumme.'}}{{s.storage?.free!=null?' Frei sind '+size(s.storage.free)+'.':''}}</small>
+<div class="ai-box" v-if="s.ai_view?.enabled&&useAI"><strong>Cloud-Kosten dieses Auftrags</strong>
+<p v-if="active?.rules.local_only">Das Profil untersagt die Cloud. Es wird nichts gesendet.</p>
+<template v-else-if="Object.keys(s.ai_view.units).length"><p>Erwartet etwa {{usd(expected)}} für {{expectedClips}} Clips{{s.ai_view.units.transcribe?' und '+num(expectedMinutes)+' Minuten Ton':''}}. Eine Schätzung, kein Festpreis. Frei sind {{usd(budget?.left||0)}}.</p>
+<p>Gesendet werden · {{sending.join(' · ')}}</p>
+<label>Höchstens freigeben in USD<input type="number" min="0" max="1000" step="0.01" v-model="aiCap" placeholder="Nur durch das Gesamtlimit begrenzt"></label></template>
+<p v-else>Keine Aufgabe nutzt derzeit die Cloud.</p></div>
 <label class="check"><input type="checkbox" required name="rights" value="true">Ich darf die Quelle beziehen, bearbeiten und {{cid==='local'?'für meinen Clip':'für diese Kampagne'}} verwenden.</label>
 <p class="storage">Videoordner · {{s.video_folder||s.default_folder}} <button type="button" class="link" @click="tab='Verbindungen'">Ändern</button></p>
 <p v-if="active?.rules.hook">Bei ausbleibender KI-Antwort setzt das Studio einen lokalen Einstieg ein. Vor dem Upload prüfen.</p>
@@ -248,7 +287,9 @@
 <section class="panel"><h2>Ergebnis der letzten Auswertung</h2>
 <template v-if="lastSource"><p>{{lastSource.campaign.name}} · {{stamp(lastSource.created)}}</p>
 <p><strong>{{lastSource.total||1}} {{(lastSource.total||1)===1?'eigenständige Aussage':'eigenständige Aussagen'}}</strong><span v-if="lastSource.wanted>1"> bei höchstens {{lastSource.wanted}} gewünschten Clips</span></p>
-<div v-for="j in jobs.filter(j=>j.batch===lastSource.batch)" :key="j.id" class="task"><div><strong>{{j.position}} · ab {{clock(j.start||0)}}</strong><p>{{(j.text||'').slice(0,110)}}</p><small v-if="j.why">Gewählt, weil sie {{j.why}}.</small></div><button class="link" @click="open(j.id)">Prüfen</button></div>
+<div v-for="j in jobs.filter(j=>j.batch===lastSource.batch)" :key="j.id" class="task"><div><strong>{{j.position}} · ab {{clock(j.start||0)}}</strong><p>{{(j.text||'').slice(0,110)}}</p><small v-if="j.why">Gewählt · {{j.why}}</small></div><button class="link" @click="open(j.id)">Prüfen</button></div>
+<p v-if="lastSource.selection_warning" class="warn">Ohne KI-Bewertung ausgewählt · {{lastSource.selection_warning}}</p>
+<p v-if="lastSource.hearing?.warning" class="warn">Zweite Erkennung ausgelassen · {{lastSource.hearing.warning}}</p>
 <details v-if="lastSource.skipped?.length" open><summary>Nicht verwendet · {{lastSource.skipped.length}}</summary>
 <div v-for="x in lastSource.skipped" class="rule"><span>{{clock(x.start)}}–{{clock(x.end)}}</span><b>{{x.reason}}</b><small class="quote">{{x.text}}</small></div></details></template>
 <div v-else class="empty"><div class="frame"><div class="play">▷</div><div class="track"></div></div><h3>Hier steht, was das Studio gefunden hat</h3><p>Mit der Begründung für jede gewählte und jede ausgelassene Passage.</p></div>
@@ -263,11 +304,16 @@
 <template v-else>
 <div v-if="batch.length>1" class="batch"><div class="batch-list"><button v-for="j in batch" :key="j.id" type="button" :class="{warn:j.phase==='failed'||openPoints(j).length}" :aria-pressed="j.id===job.id" @click="selected=j.id">{{j.position}} · {{j.phase==='failed'?'Fehler':!j.fingerprint?'…':openPoints(j).length?openPoints(j).length+' offen':'bereit'}}</button></div></div>
 <div class="chips" v-if="job.variant"><button type="button" :aria-pressed="version===''" @click="version=''">Aktuell · {{num(job.duration)}} s</button><button type="button" :aria-pressed="version==='variant'" @click="version='variant'">Vergleich · {{num(job.variant.duration)}} s</button></div>
-<video ref="player" v-if="job.fingerprint" :src="videoUrl" controls preload="metadata" playsinline @timeupdate="playhead=$event.target.currentTime" @play="touch"></video>
+<div class="player" v-if="job.fingerprint"><video ref="player" :src="videoUrl" controls preload="metadata" playsinline @timeupdate="playhead=$event.target.currentTime" @play="touch"></video>
+<div v-if="guides" class="guides" aria-hidden="true"><span class="g-top">Titelzeile</span><span class="g-right">Bedienung</span><span class="g-bottom">Kanal und Beschreibung</span></div></div>
+<label class="check"><input type="checkbox" v-model="guides">Bedienelemente von YouTube Shorts einblenden</label>
+<div class="chips" v-if="version.startsWith('rev:')"><strong>Fassung {{revisionOf?.number}} zum Vergleich</strong><button type="button" @click="version=''">Aktuelle Fassung</button></div>
 <div class="chips" v-if="version==='variant'&&job.variant"><button class="primary" type="button" :disabled="busy" @click="edit('cuts',{cuts:job.variant.cuts})">Vergleich übernehmen</button><button type="button" @click="version=''">Aktuelle Fassung behalten</button></div>
 <div class="states" v-if="s.statuses?.[job.id]"><span v-for="(label,key) in lanes" :key="key"><small>{{label}}</small><b :class="s.statuses[job.id][key][0]">{{s.statuses[job.id][key][1]}}</b></span></div>
 <p v-if="job.error" class="warn">{{job.error}}</p>
-<button v-if="job.resumable&&job.phase==='failed'" type="button" :disabled="busy" @click="act('resume')">Ab diesem Schritt fortsetzen</button>
+<div v-if="job.wants" class="finding"><strong>Originaldatei wird gebraucht</strong><p>Bitte genau diese Datei auswählen · „{{job.wants.name}}“{{job.wants.bytes?' · '+size(job.wants.bytes):''}}. Das Studio vergleicht die Prüfsumme.</p>
+<label>Originaldatei<input type="file" accept="video/*" :disabled="busy" @change="sendSource($event)"></label></div>
+<button v-if="job.resumable&&job.phase==='failed'&&!job.wants" type="button" :disabled="busy" @click="act('resume')">Ab diesem Schritt fortsetzen</button>
 <p v-if="job.demo">Lokales Testbild mit Testton. Upload gesperrt.</p>
 <div class="chips"><button type="button" v-if="job.fingerprint" :disabled="busy||changedHook" @click="saveVideo">Speichern unter …</button>
 <button v-if="batch.length>1" type="button" :disabled="busy||changedHook" @click="exportBatch">Stapel speichern …</button></div>
@@ -278,7 +324,7 @@
 <p v-if="job.audit?.checks.length">{{job.audit.checks.join(' · ')}}</p><p v-if="job.framing">{{job.framing}}</p>
 <p v-if="job.voice_source">{{job.voice_source}}{{job.voice_mixed?' · ab '+num(job.voice_offset)+' s':''}}{{job.lead?' · Gespräch beginnt nach dem Hinweis':''}}</p>
 <p v-if="job.hook_source">Einstieg · {{job.hook_source}}</p><p>Handarbeit an diesem Clip · {{num((job.effort||0)/60)}} min</p></details>
-<details v-if="job.corrections?.length"><summary>Korrigierte Schreibweisen · {{job.corrections.length}}</summary><p v-for="e in job.corrections">{{e}}</p></details>
+<p v-if="storageOf(job)">Projektkopie des Originals · {{size(storageOf(job).bytes)}} bis {{stamp(storageOf(job).until)}} <button type="button" class="link" @click="quick('keep',storageOf(job).job)">Jetzt löschen</button></p>
 <p v-if="job.correction_warning" class="warn">KI-Korrektur übersprungen · {{job.correction_warning}}</p>
 <details class="cleanup"><summary>Aufräumen</summary>
 <button v-if="!['rendering','uploading','waiting'].includes(job.phase)" type="button" class="link warn" :disabled="busy" @click="discard(false)">Clip lokal löschen</button>
@@ -292,16 +338,26 @@
 <p v-if="legacy" class="panel warn">Diese ältere Vorschau enthält bereits Werbung im Bild. Bitte die Quelle noch einmal als eigenen Clip schneiden.</p>
 <template v-else>
 <section class="panel"><div class="line"><h2>Was stimmt noch nicht?</h2><small>{{openPoints(job).length+checks.length}} offen</small></div>
+<div class="chips"><button type="button" v-if="job.findings?.some(f=>f.kind==='brand'&&f.level==='block')" :disabled="busy" @click="edit('repair',{})">Eindeutige Fehler korrigieren</button>
+<button type="button" v-if="framesOn&&job.scene" :disabled="busy" @click="edit('inspect',{})">Einzelbilder prüfen</button></div>
+<p v-if="job.repair?.rounds">{{job.repair.rounds}} automatische {{job.repair.rounds===1?'Runde':'Runden'}} · {{job.repair.reason}}</p>
+<p v-if="job.audit?.coverage"><small>Geprüfte Bilder {{job.audit.coverage.pictures.length}} · gelesene Textstellen {{job.audit.coverage.texts}} · größte Lücke {{num(job.audit.coverage.longest_gap)}} s{{job.vision?.coverage?' · Bildmodell '+job.vision.coverage.count+' Bilder':''}}. Stichproben belegen keine durchgehende Sichtbarkeit.</small></p>
 <div v-if="job.hold?.length" class="finding block"><strong>Automatik angehalten</strong><p v-for="h in job.hold">{{h}}</p><button v-if="job.auto" type="button" class="link" @click="quick('release_hold',job.id)">Erneut durch die Automatik prüfen</button></div>
 <div v-for="c in checks" :key="c" class="finding block"><strong>{{c}}</strong><button v-if="c.includes('Kampagnenprofil')&&active" type="button" class="link" :disabled="busy" @click="act('recheck')">Gegen das neue Profil prüfen</button></div>
 <div v-for="f in job.findings" :key="f.id" class="finding" :class="{block:f.level==='block',done:job.seen?.[f.id]}">
-<strong><button type="button" class="time" @click="seek(f.t)">{{stampOf(f.t)}}</button> {{f.title}}</strong><p>{{f.text}}</p>
-<div class="chips"><button type="button" class="link" @click="seek(f.t-0.6,true)">Stelle abspielen</button>
+<strong><button type="button" class="time" @click="seek(f.t-1)">{{stampOf(f.t)}}</button> <span class="badge" :class="{block:'fail',check:'open',hint:'ok'}[f.level]">{{levels[f.level]}}</span> {{f.title}}</strong><p>{{f.text}}</p>
+<small v-if="f.source_ms!=null">Original {{stampOf(f.source_ms/1000)}}</small>
+<img v-if="picture===f.id" :src="'/frame/'+job.id+'/'+f.start_ms+'?v='+job.fingerprint" :alt="'Einzelbild bei '+stampOf(f.t)">
+<div class="chips"><button type="button" class="link" @click="seek(f.t-1,true)">Stelle abspielen</button><button type="button" class="link" @click="picture=picture===f.id?'':f.id">{{picture===f.id?'Bild ausblenden':'Bild zeigen'}}</button>
+<button v-if="f.kind==='fix'" type="button" class="link" :disabled="busy" @click="edit('fix',{ids:[f.ref]})">Zurücknehmen</button>
+<button v-if="f.kind==='voice'" type="button" class="link" :disabled="busy" @click="edit('relisten',{finding:f.id})">Stelle erneut erkennen</button>
+<button v-if="f.kind==='voice'&&job.heard_again?.finding===f.id&&job.heard_again.words.length" type="button" class="link" @click="takeHeard">„{{job.heard_again.words.map(w=>w.w).join(' ')}}“ übernehmen</button>
 <template v-if="f.kind==='brand'"><button type="button" class="link" :disabled="busy" @click="edit('fix_brand',{finding:f.id})">Schreibweise übernehmen</button><button v-if="batch.length>1" type="button" class="link" :disabled="busy" @click="edit('fix_brand',{finding:f.id,batch:true})">Im ganzen Stapel übernehmen</button></template>
 <button v-if="f.kind==='voice'" type="button" class="link" @click="addWord(f.t,f.until)">Untertitel ergänzen</button>
 <button v-if="f.kind==='repeat'" type="button" class="link" :disabled="busy" @click="compare([f.suggestion])">Kürzung vergleichen</button>
-<button v-if="f.level==='check'" type="button" class="link" @click="quick('seen',job.id,{finding:f.id,undo:!!job.seen?.[f.id]})">{{job.seen?.[f.id]?'Wieder öffnen':'Geprüft, in Ordnung'}}</button></div></div>
-<p v-if="!job.findings?.length&&!checks.length">✓ Technik, lesbarer Text, Namen und Pflichtangaben geprüft. Herkunft und Aussage bestätigst du bei der Freigabe.</p>
+<button v-if="f.level==='check'" type="button" class="link" @click="confirmFinding(f)">{{job.seen?.[f.id]?'Wieder öffnen':'Geprüft, in Ordnung'}}</button></div></div>
+<button v-if="job.findings?.filter(f=>f.kind==='fix').length>1" type="button" class="link" :disabled="busy" @click="edit('fix',{ids:job.findings.filter(f=>f.kind==='fix').map(f=>f.ref)})">Alle automatischen Schreibweisen zurücknehmen</button>
+<p v-if="!openPoints(job).length&&!checks.length">✓ Technik, lesbarer Text, Namen und Pflichtangaben geprüft. Herkunft und Aussage bestätigst du bei der Freigabe.</p>
 </section>
 
 <details class="panel" v-if="job.scene" :open="!!caption" @toggle="$event.target.open&&!caption&&loadCaptions()"><summary><h2>Untertitel</h2></summary>
@@ -313,6 +369,19 @@
 <p>Eindeutige Fehlstarts sind bereits entfernt. Alles andere entscheidest du im Vergleich.</p>
 <div v-for="c in job.suggestions" :key="c.id" class="finding"><label class="check"><input type="checkbox" :value="c.id" v-model="cutChoice"><span><strong>{{c.kind==='pause'?'Pause':'Wiederholung'}} · {{num(c.end-c.start)}} s kürzen</strong><br>{{c.reason}}</span></label><button type="button" class="link" v-if="!c.applied" @click="seek(clipTime(c.start)-0.8,true)">Stelle abspielen</button></div>
 <div class="chips"><button type="button" :disabled="busy||!cutsChanged" @click="edit('variant',{cuts:cutChoice})">Vergleichsfassung erstellen</button><button type="button" class="primary" :disabled="busy||!cutsChanged" @click="edit('cuts',{cuts:cutChoice})">Auswahl übernehmen</button></div></details>
+
+<details class="panel" v-if="job.scene&&job.range"><summary><h2>Anfang und Ende</h2></summary>
+<p>Zeiten der Originalaufnahme in Sekunden. Das Original muss vorliegen, Whisper läuft nicht erneut.{{job.window?' Erlaubt laut Briefing ist '+stampOf(job.window[0])+' bis '+stampOf(job.window[1])+'.':''}}</p>
+<div class="chips"><label class="inline">Anfang<input type="number" step="0.1" min="0" v-model.number="border.start"></label><label class="inline">Ende<input type="number" step="0.1" min="0" v-model.number="border.end"></label>
+<button type="button" class="primary" :disabled="busy||border.start===job.range[0]&&border.end===job.range[1]" @click="edit('recut',{start:border.start,end:border.end})">Neu ausschneiden</button></div>
+<p v-if="job.surroundings"><small>Davor · {{job.surroundings.before.slice(-220)||'Anfang der Aufnahme'}}</small></p><p v-if="job.surroundings"><small>Danach · {{job.surroundings.after.slice(0,220)||'Ende der Aufnahme'}}</small></p></details>
+
+<details class="panel" @toggle="$event.target.open&&loadHistory()"><summary><h2>Fassungen, Schritte und Kosten</h2></summary>
+<template v-if="past"><div v-for="v in past.versions" :key="v.id" class="rule"><span>Fassung {{v.number}}{{v.active?' · aktiv':''}}</span><b>{{v.reason}} · {{num(v.duration)}} s{{v.errors.length?' · '+v.errors.length+' Fehler':''}}</b>
+<div class="chips" v-if="!v.active&&v.available"><button type="button" class="link" @click="version='rev:'+v.id">Ansehen</button><button type="button" class="link" :disabled="busy" @click="edit('undo',{revision:v.id})">Wiederherstellen</button></div><small v-else-if="!v.available">Datei bereits entfernt</small></div>
+<h3>Cloud-Kosten · {{usd(budget?.jobs?.[job.id]||0)}}</h3><p v-if="!past.costs.length">Für diesen Clip wurde nichts an die Cloud gesendet.</p>
+<div v-for="c in past.costs" :key="c.id" class="rule"><span>{{taskName(c.task)}}</span><b>{{c.status==='settled'?usd(c.actual):c.status==='released'?'Nicht berechnet':usd(c.reserved)+' '+(c.status==='unclear'?'ungeklärt':'reserviert')}}</b><small>{{stamp(c.created)}} · {{c.model}}{{c.attempt>1?' · Versuch '+c.attempt:''}}{{c.note?' · '+c.note:''}}</small></div>
+<h3>Arbeitsschritte</h3><div v-for="x in past.steps" :key="x.id" class="rule"><span>{{stamp(x.started)}}</span><b>{{stepNames[x.kind]||x.kind}} · {{stepStates[x.status]||x.status}}{{x.finished?' · '+num(x.finished-x.started)+' s':''}}</b><small v-if="x.detail">{{x.detail}}</small></div></template></details>
 
 <details class="panel" v-if="job.scene&&job.landscape"><summary><h2>Bildausschnitt</h2></summary>
 <p>{{job.framing||'Automatische Auswahl'}}. Eigene Vorgaben haben Vorrang. Zeiten beziehen sich auf die ungekürzte Szene.</p>
@@ -347,6 +416,7 @@
 <template v-else>
 <div class="speech-settings"><label>Sichtbarkeit auf {{s.channel.name}}<select v-model="vis"><option value="private">Privat · Testupload</option><option v-if="!own&&s.can_submit" value="public">Öffentlich</option></select></label>
 <label>Termin (leer = sofort)<input type="datetime-local" v-model="when"></label></div>
+<small>Zeitzone {{zone}}. Termine laufen nur bei geöffnetem Studio. Verpasste Termine legt das Studio dir zur Entscheidung vor.</small>
 <p v-for="b in (vis==='public'?publicBlockers:[])" class="warn">{{b}}</p>
 <label class="check"><input type="checkbox" name="synthetic">Realistisch veränderte oder synthetische Inhalte</label>
 <label v-if="vis==='public'&&!manual" class="check"><input type="checkbox" name="submit">Direkt nach der Veröffentlichung bei Content Rewards einreichen</label>
@@ -399,15 +469,24 @@
 <div><small>Handarbeit je Clip</small><b>{{figures.total.minutes_per_clip==null?'–':num(figures.total.minutes_per_clip)+' min'}}</b><small>{{num(figures.total.minutes)}} min gemessen · {{figures.total.approved}} freigegeben</small></div>
 <div><small>Erster Export passte</small><b>{{figures.total.first_pass==null?'–':figures.total.first_pass+' %'}}</b><small>ohne Nachschnitt</small></div>
 <div><small>Angenommen</small><b>{{figures.total.decided?figures.total.accepted+' / '+figures.total.decided:'–'}}</b><small>{{figures.total.waiting}} ohne Entscheidung</small></div>
+<div><small>Produziert · verworfen</small><b>{{figures.total.produced}} · {{figures.total.discarded}}</b><small>Nachschnitt {{figures.total.recut==null?'–':figures.total.recut+' %'}}</small></div>
+<div><small>Cloud-KI</small><b>{{usd(figures.total.api)}}</b><small>nur über das Studio ausgelöst</small></div>
 <div><small>Unbeabsichtigt oder doppelt</small><b>{{figures.total.incidents.length}}</b><small>Ziel: 0</small></div></section>
 <section class="panel"><h2>Welche Kampagne hat sich gelohnt?</h2>
 <p>Beträge je Clip stammen vom Anbieter oder aus deinem eingetragenen Beleg. Ohne Zuordnung bleibt der Stundenwert leer.</p>
-<div class="table"><table><thead><tr><th>Kampagne</th><th>Clips</th><th>Aufrufe</th><th>Angenommen</th><th>Gutgeschrieben</th><th>Kosten</th><th>Je Arbeitsstunde</th></tr></thead>
-<tbody><tr v-for="c in figures?.campaigns" :key="c.id"><td>{{c.name}}</td><td>{{c.clips}}</td><td>{{fmt(c.views)}}</td><td>{{c.decided?c.accepted+' / '+c.decided:'–'}}</td><td>{{sums(c.credited)}}</td><td>{{sums(c.costs)}}</td><td>{{sums(c.per_hour)}}</td></tr></tbody></table></div>
+<div class="table"><table><thead><tr><th>Kampagne</th><th>Clips</th><th>Aufrufe</th><th>Angenommen</th><th>Gutgeschrieben</th><th>Kosten</th><th>Cloud-KI</th><th>Je Arbeitsstunde</th></tr></thead>
+<tbody><tr v-for="c in figures?.campaigns" :key="c.id"><td>{{c.name}}</td><td>{{c.clips}}</td><td>{{fmt(c.views)}}</td><td>{{c.decided?c.accepted+' / '+c.decided:'–'}}</td><td>{{sums(c.credited)}}</td><td>{{sums(c.costs)}}</td><td>{{usd(c.api)}}</td><td>{{sums(c.per_hour)}}</td></tr></tbody></table></div>
 <p v-if="s.totals">Gesamtes Creator-Konto · gutgeschrieben {{totals('paid')}} · offen {{totals('pending')}}. Nicht alle Beträge lassen sich einem Clip zuordnen.</p>
 <p v-if="figures?.total.seconds">Rechenzeit je Clip im Mittel {{figures.total.seconds}} s · Arbeitsdateien {{num(figures.total.bytes/1048576)}} MB. Grundlage für die Entscheidung über einen Server.</p>
 <details><summary>Betriebskosten eintragen</summary><form class="fields" @submit.prevent="addCost"><label>Betrag in USD<input name="amount" type="number" min="0.01" step="0.01" required></label><label>Kampagne<select name="campaign"><option value="">Allgemein</option><option v-for="c in s.campaigns" :value="c.id">{{c.name}}</option></select></label><label>Wofür<input name="note" maxlength="200" required></label><button>Hinzufügen</button></form>
 <div v-for="c in s.costs" :key="c.id" class="rule"><span>{{c.note}}</span><b>{{amount(c.amount,c.currency)}}</b><button class="link" @click="quick('cost','',{remove:c.id})">Entfernen</button></div></details></section>
+<section class="panel" v-if="budget?.batches.length"><h2>Cloud-Kosten je Stapel</h2><p>Enthalten sind verworfene Kandidaten, Wiederholungen und ungeklärte Beträge.</p>
+<div class="table"><table><thead><tr><th>Stapel</th><th>Anfragen</th><th>Geschätzt</th><th>Gebucht</th><th>Abweichung</th><th>Je nutzbarem Clip</th></tr></thead>
+<tbody><tr v-for="b in budget.batches" :key="b.batch"><td>{{batchName(b.batch)}}</td><td>{{b.requests}}</td><td>{{estimateOf(b.batch)==null?'–':usd(estimateOf(b.batch))}}</td><td>{{usd(b.total)}}</td><td>{{estimateOf(b.batch)?num(100*(b.total-estimateOf(b.batch))/estimateOf(b.batch))+' %':'–'}}</td><td>{{b.per_clip==null?'–':usd(b.per_clip)}}</td></tr></tbody></table></div></section>
+<section class="panel"><div class="line"><h2>Was funktioniert auf diesem Kanal?</h2><label class="check inline"><input type="checkbox" :checked="s.learn!==false" @change="quick('learn','',{on:$event.target.checked})">Hinweise und Titelstatistik verwenden</label></div>
+<p>{{s.insight?.clips||0}} vergleichbare Clips der letzten {{s.insight?.days}} Tage, gemessen 24 bis 48 Stunden nach dem Upload. Gruppen unter {{s.insight?.enough}} Clips sind zu klein für eine Aussage.</p>
+<template v-if="s.learn!==false"><p v-for="a in s.insight?.advice" :key="a"><strong>{{a}}</strong></p><p v-if="s.insight?.rows.length&&!s.insight.advice.length">Noch kein belastbarer Unterschied.</p>
+<div class="table" v-if="s.insight?.rows.length"><table><thead><tr><th>Merkmal</th><th>Gruppe</th><th>Clips</th><th>Median</th><th>Mittlere Hälfte</th></tr></thead><tbody><tr v-for="r in s.insight.rows" :key="r.dimension+r.name"><td>{{r.dimension}}</td><td>{{r.name}}</td><td>{{r.n}}{{r.enough?'':' · zu wenig'}}</td><td>{{fmt(Math.round(r.median))}}</td><td>{{fmt(Math.round(r.low))}} bis {{fmt(Math.round(r.high))}}</td></tr></tbody></table></div></template></section>
 <section class="panel"><h2>Ergebnisse je Clip</h2>
 <div class="table"><table><thead><tr><th>Clip</th><th>Kampagne</th><th>Aufrufe</th><th>Einreichung</th><th>Vergütung</th><th>Handarbeit</th></tr></thead>
 <tbody><tr v-for="j in results" :key="j.id"><td>{{j.title}}</td><td>{{j.campaign.name}}</td><td>{{j.views==null?'–':fmt(j.views)}}</td><td>{{s.statuses[j.id].submission[1]}}</td><td>{{j.payment?amount(j.payment.amount,j.payment.currency)+' · '+s.statuses[j.id].payment[1]:s.statuses[j.id].payment[1]}}</td><td>{{j.effort?num(j.effort/60)+' min':'–'}}</td></tr></tbody></table></div>
@@ -428,6 +507,32 @@
 <div v-for="j in publicJobs" class="row"><div><strong>{{j.title}}</strong><p>{{stamp(j.sent)}} · {{j.sample?j.sample.style+' · '+fmt(j.sample.views)+' im Vergleich':s.now-j.sent>=172800?'Keine passende Messung':s.now-j.sent>=86400?'Jetzt aktualisieren':'Messung ab '+stamp(j.sent+86400)}}</p></div><div>{{j.views==null?'–':fmt(j.views)}} Aufrufe<small v-if="j.checked"><br>{{stamp(j.checked)}}</small></div></div>
 </section>
 </template>
+<section v-if="tab==='Verbindungen'&&s.ai_view" class="panel" id="ki">
+<h2>KI &amp; Kosten</h2><p>Die Cloud ist {{s.ai_view.enabled?'eingeschaltet':'ausgeschaltet'}}. Ohne deine Freigabe verlässt kein Text, Bild oder Ton diesen Rechner für eine KI-Aufgabe.</p>
+<p v-if="s.ai_view.error" class="warn">{{s.ai_view.error}}</p>
+<div v-for="p in s.ai_view.providers" :key="p.id" class="row"><div><h3>{{p.label}}</h3>
+<p v-if="!p.available">Die Schnittstelle ist vorbereitet. Der Anschluss folgt in einer späteren Version.</p>
+<template v-else><p>{{p.key.set?'Schlüssel gespeichert'+(p.key.checked?' · zuletzt erfolgreich geprüft '+stamp(p.key.checked):' · noch nicht geprüft'):'Kein Schlüssel hinterlegt'}}. Er liegt verschlüsselt im Windows-Konto und wird nie wieder angezeigt.</p>
+<form class="inline-form" @submit.prevent="saveKey(p.id,$event)" autocomplete="off"><input type="password" name="key" :aria-label="p.label+' API-Schlüssel'" autocomplete="new-password" minlength="20" maxlength="300" required placeholder="API-Schlüssel"><button>{{p.key.set?'Ersetzen':'Speichern'}}</button></form></template></div>
+<div v-if="p.available&&p.key.set"><button @click="secret(p.id,'test')">Schlüssel testen</button> <button class="link warn" @click="removeKey(p)">Löschen</button></div></div>
+<div class="row"><form @submit.prevent="saveLimit" :key="'l'+(budget?.limit?.at||0)"><h3>Ausgabenlimit</h3>
+<p v-if="budget?.limit">Bestätigt · {{num(budget.limit.amount)}} {{budget.limit.currency.toUpperCase()}} je {{budget.limit.period==='day'?'Tag':'Kalendermonat'}} (UTC){{budget.limit.currency==='eur'?' · entspricht '+usd(budget.limit.micro)+' zum Kurs '+num4(budget.limit.rate)+' vom '+budget.limit.rate_date+', '+budget.limit.rate_source:''}}</p><p v-else>Ohne bestätigtes Limit gibt es keine kostenpflichtige Anfrage.</p>
+<div class="fields"><label>Betrag<input name="amount" type="number" min="0.01" max="10000" step="0.01" :value="budget?.limit?.amount" required></label><label>Währung<select v-model="limitCurrency"><option value="usd">USD</option><option value="eur">EUR</option></select></label><label>Zeitraum<select name="period" :value="budget?.limit?.period||'month'"><option value="month">Monat</option><option value="day">Tag</option></select></label></div>
+<div class="fields" v-if="limitCurrency==='eur'"><label>USD für 1 EUR<input name="rate" type="number" min="0.21" max="4.99" step="0.0001" :value="budget?.limit?.rate" required></label><label>Quelle<input name="rate_source" maxlength="200" :value="budget?.limit?.rate_source" required placeholder="z. B. EZB"></label><label>Datum<input name="rate_date" type="date" :value="budget?.limit?.rate_date" required></label></div>
+<label class="check"><input type="checkbox" name="confirmed" required>Ich bestätige diese Grenze für alle Cloud-Anfragen des Studios. Andere Programme mit demselben Schlüssel sind davon nicht erfasst.</label><button>Limit speichern</button></form></div>
+<form class="row" @submit.prevent="saveAI" :key="'a'+aiKey"><div class="grow"><h3>Was darf gesendet werden?</h3>
+<label v-for="(text,kind) in s.ai_view.data" :key="kind" class="check"><input type="checkbox" v-model="aiForm.allow[kind]"><span><strong>{{kinds[kind]}}</strong><br>{{text}}</span></label>
+<h3>Anbieter je Aufgabe</h3>
+<div v-for="t in aiForm.tasks" :key="t.id" class="rule task-row"><span>{{t.label}}</span><select :aria-label="'Anbieter für '+t.label" v-model="t.pick"><option value="local|" v-if="t.kind!=='image'">{{t.kind==='audio'?'Nur lokales Whisper':'Lokal'}}</option><option value="none|" v-if="t.kind!=='audio'">{{t.kind==='image'?'Nur lokale Texterkennung':'Ohne KI'}}</option>
+<template v-for="p in s.ai_view.providers.filter(p=>p.available)"><option v-for="m in p.models.filter(m=>m.abilities.includes(t.kind))" :key="m.id" :value="p.id+'|'+m.id">{{p.label}} · {{m.id}}</option></template></select><small>Zweck und Inhalt · {{t.sends}}</small></div>
+<label class="check"><input type="checkbox" v-model="aiForm.enabled" :disabled="!budget?.limit"><strong>Cloud-Verarbeitung für die oben gewählten Aufgaben einschalten</strong></label>
+<button>KI-Einstellungen speichern</button><p><small>Preisstand {{s.ai_view.prices}} · {{s.ai_view.price_source}}. Ton liefert der Cloud-Dienst ohne Wortzeiten, daher bleibt Whisper für die Zeitmarken aktiv.</small></p></div></form>
+<div class="row" v-if="budget"><div class="grow"><h3>Verbrauch {{budget.period}}</h3>
+<progress v-if="budget.limit" :value="budget.percent" max="100" aria-label="Verbrauch des Ausgabenlimits"></progress><p v-if="budget.warning" class="warn">Mehr als {{budget.warning}} % des Limits sind verwendet oder reserviert.</p>
+<div class="states"><span><small>Berechnet</small><b>{{usd(budget.billed)}}</b></span><span><small>Reserviert</small><b>{{usd(budget.reserved)}}</b></span><span><small>Ungeklärt</small><b>{{usd(budget.unclear)}}</b></span><span><small>Frei</small><b>{{budget.limit?usd(budget.left):'–'}}</b></span></div>
+<div v-for="t in budget.tasks" :key="t.task+t.model" class="rule"><span>{{taskName(t.task)}}</span><b>{{usd(t.total)}}</b><small>{{t.requests}} Anfragen · {{t.model}}</small></div>
+<form v-for="c in budget.open" :key="c.id" class="finding" @submit.prevent="clarifyCost(c.id,$event)"><strong>{{taskName(c.task)}} · bis zu {{usd(c.reserved)}} ungeklärt</strong><p>{{stamp(c.created)}} · {{c.note}} Den Betrag in der Abrechnung des Anbieters nachsehen.</p><div class="inline-form"><input name="amount" type="number" min="0" step="0.000001" required placeholder="USD" aria-label="Betrag in USD"><input name="note" required placeholder="Woher stammt der Betrag?" aria-label="Beleg"><button>Klären</button></div></form></div></div>
+</section>
 <section v-if="tab==='Verbindungen'" class="panel">
 <h2>Lokale Einrichtung</h2>
 <form class="row storage" @submit.prevent="act('storage',{directory:storageInput})">
@@ -442,8 +547,10 @@
 <div><button :disabled="busy||!s.google" @click="act('youtube')">Kanal verbinden</button>
 <button class="link" :disabled="busy||!s.google" @click="act('youtube',{data:{analytics:true}})">Mit Zielgruppendaten verbinden</button>
 <small v-if="s.channel">{{s.analytics?'Zielgruppendaten freigegeben':'Ohne Zielgruppendaten. Dafür in Google Cloud zusätzlich die YouTube Analytics API aktivieren.'}}</small></div></div>
+<div class="row" v-if="s.storage"><div><h3>Projektkopien von Originalen</h3><p>{{s.storage.kept.length?size(s.storage.total)+' in '+s.storage.kept.length+' Aufträgen':'Keine Kopien vorhanden'}}{{s.storage.free!=null?' · frei '+size(s.storage.free):''}}</p>
+<div v-for="k in s.storage.kept" :key="k.job" class="rule"><span>{{k.name||'Aufnahme'}}</span><b>{{size(k.bytes)}} · bis {{stamp(k.until)}}</b><button class="link" @click="quick('keep',k.job)">Löschen</button></div></div></div>
 <div class="row"><div><h3>Transkript-Cache</h3>
-<p>Im aktuellen Videoordner · bis 256 MiB. Gespeichert werden Wörter und Zeitmarken. Beim Löschen einzelner Clips bleibt der Cache erhalten.</p>
+<p>Im aktuellen Videoordner · bis 256 MiB. Gespeichert werden Wörter und Zeitmarken. Beim Leeren verschwinden auch zwischengespeicherte KI-Antworten. Beim Löschen einzelner Clips bleibt der Cache erhalten.</p>
 <small v-if="s.cache_cleared">Zuletzt geleert · {{stamp(s.cache_cleared)}}</small></div>
 <button type="button" :disabled="busy" @click="clearCache">Cache leeren</button></div>
 <div class="row"><div><h3>Whisper · CPU / INT8</h3><p>Ohne Untertiteldatei wird das Sprachmodell beim ersten Schnitt heruntergeladen. Erkennung und Rendering laufen lokal.</p></div></div>
