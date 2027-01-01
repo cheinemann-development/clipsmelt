@@ -23,11 +23,15 @@ campaigns/*.json
 campaigns/discovered/
 docs/*
 !docs/images/
+!docs/CLIPSMELT-UMSETZUNG.md
 .private-words
 
 # Local Windows studio
 .venv-studio/
 .venv-studio-313/
+.venv-cloud/
+state.json*
+sicherungen/
 youtube-client.json
 *.dpapi
 .ruff_cache/
