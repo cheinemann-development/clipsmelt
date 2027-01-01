@@ -210,8 +210,19 @@ def locate(old, new, window):
     blocks = [b for b in match.get_matching_blocks() if b.size]
     if sum(b.size for b in blocks) < max(2, 0.4 * len(set(want))):
         return None
-    first, last = blocks[0], blocks[-1]
-    return have[first.b]["s"] - 0.3, have[last.b + last.size - 1]["e"] + 0.3
+    i, j = blocks[0].b, blocks[-1].b + blocks[-1].size - 1
+    # A phrase said again right beside the passage belongs to it. Otherwise a new
+    # repetition would fall outside the passage that is checked for exactly that.
+    known = set(want)
+    a = i
+    while a and texts[a - 1] in known:
+        a -= 1
+    b = j
+    while b + 1 < len(texts) and texts[b + 1] in known:
+        b += 1
+    i = a if i - a > 1 else i
+    j = b if b - j > 1 else j
+    return have[i]["s"] - 0.3, have[j]["e"] + 0.3
 
 
 # --- criteria ------------------------------------------------------------------

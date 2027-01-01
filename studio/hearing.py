@@ -7,7 +7,6 @@ recognised in short, bounded windows. Nothing is derived from a file name or a f
 second.
 """
 
-import re
 import subprocess
 from difflib import SequenceMatcher
 
@@ -218,12 +217,7 @@ def windows(spans, duration, longest=8.0):
 
 def _pieces(text):
     """Bare words. A point or comma inside a figure stays: 1.5 is not 15."""
-    kept = re.sub(r"(?<=\d)[.,](?=\d)", lambda m: "_p_" if m[0] == "." else "_c_", text)
-    return [
-        t.replace("_p_", ".").replace("_c_", ",")
-        for t in (rework.plain(p) for p in kept.replace("-", " ").split())
-        if t
-    ]
+    return [t for t in (rework.figure(p) for p in text.replace("-", " ").split()) if t]
 
 
 def _collapse(flat):

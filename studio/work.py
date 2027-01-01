@@ -460,8 +460,11 @@ class Work:
             else:
                 words, model = media.hear(scene, start, end, job)
         taken = [(w["s"], w["e"]) for w in edit["words"]]
+        # A measured border may touch the neighbouring word, as the captions allow it.
         words = [
-            w for w in words if not any(s < w["e"] and w["s"] < e for s, e in taken)
+            w
+            for w in words
+            if not any(min(e, w["e"]) - max(s, w["s"]) > 0.02 for s, e in taken)
         ]
         result = {
             "finding": item["id"],

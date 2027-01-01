@@ -232,11 +232,26 @@ createApp({
     touch(){this.lastTouch=Date.now()},
     // Scene and clip differ by removed passages and the optional still opening.
     gone(){return (this.job?.suggestions||[]).filter(c=>c.applied).sort((a,b)=>a.start-b.start)},
-    clipTime(t){return this.gone().reduce((x,c)=>x-Math.max(0,Math.min(t,c.end)-c.start),t)+(this.job?.lead||0)},
+    // The rendered cut list in whole frames, as the renderer used it. Clips from before
+    // it was stored fall back to the confirmed passages.
+    cutList(){
+      const p=this.job?.plan
+      if(p?.frames?.length)return {lead:p.lead/p.fps,parts:p.frames.map(([a,b])=>[a/p.fps,b/p.fps])}
+      const parts=[];let at=0
+      for(const c of this.gone()){if(c.start>at)parts.push([at,c.start]);at=Math.max(at,c.end)}
+      parts.push([at,Infinity])
+      return {lead:this.job?.lead||0,parts}
+    },
+    clipTime(t){const {lead,parts}=this.cutList();return parts.reduce((x,[a,b])=>x+Math.min(Math.max(t-a,0),b-a),0)+lead},
+    // The picture at a joint is the first of the part behind it, an end there closes the part before.
     sceneTime(t,end=false){
-      let x=Math.max(0,t-(this.job?.lead||0))
-      for(const c of this.gone())if(end?x>c.start:x>=c.start)x+=c.end-c.start
-      return x
+      const {lead,parts}=this.cutList()
+      let x=Math.max(0,t-lead)
+      for(const [a,b] of parts){
+        if(x<b-a-1e-9||(end&&x<=b-a+1e-9))return a+x
+        x-=b-a
+      }
+      return parts[parts.length-1][1]
     },
     seek(t,play=false){
       this.touch()
@@ -297,7 +312,9 @@ createApp({
       if(!this.caption)await this.loadCaptions()
       if(!this.caption)return
       const t=this.sceneTime(at)
-      this.wordAt=this.caption.findIndex(w=>w.e>t-0.05)
+      // The word that holds this moment. Only between two words the next one counts.
+      const inside=this.caption.findIndex(w=>w.s<=t+0.001&&t<w.e)
+      this.wordAt=inside<0?this.caption.findIndex(w=>w.e>t-0.05):inside
       this.$nextTick(()=>document.querySelectorAll('.word input')[this.wordAt]?.focus())
     },
     compare(ids){

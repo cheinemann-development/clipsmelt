@@ -55,6 +55,14 @@ def plain(token):
     return re.sub(r"[^\w$€£%']", "", text)
 
 
+def figure(token):
+    """`plain`, but a point or comma inside a figure stays: 1.5 is not 15."""
+    kept = re.sub(
+        r"(?<=\d)[.,](?=\d)", lambda m: "_p_" if m[0] == "." else "_c_", token
+    )
+    return plain(kept).replace("_p_", ".").replace("_c_", ",")
+
+
 def load(folder):
     try:
         data = json.loads((folder / "edit.json").read_text("utf-8"))
@@ -261,7 +269,7 @@ def _tokens(words):
 
     flat = []
     for i, word in enumerate(words):
-        flat.extend((i, t) for t in (plain(p) for p in word["w"].split()) if t)
+        flat.extend((i, t) for t in (figure(p) for p in word["w"].split()) if t)
     out, k = [], 0
     while k < len(flat):
         i, token = flat[k]

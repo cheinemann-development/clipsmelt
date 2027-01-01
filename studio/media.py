@@ -681,8 +681,15 @@ def opening_cut(scene, db, words, heard, duration, job):
         return None
     at, onset = found
     covered = [w for w in words if w["s"] < at - 0.06]
-    sure = not covered
-    if covered:
+    sure = False
+    if not covered:
+        # A missing caption proves nothing: a short reaction is lost just as easily.
+        # Only sound in which a recognition of its own finds no word is a remainder.
+        try:
+            sure = not hear(scene, 0.0, min(duration, at), job)[0]
+        except SILENT:
+            sure = False
+    else:
         # Is the first caption word the sound before the break, or the one behind it?
         try:
             got, _ = hear(scene, max(0.0, at - 0.02), min(duration, at + 4.0), job)

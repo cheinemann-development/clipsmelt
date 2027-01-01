@@ -822,6 +822,8 @@ def test_repeated_amount_is_offered_and_keeps_its_limit(shift, first, again):
         # a corrected number is the statement, not a repetition
         ("the team spends over ten thousand 0.5 over twelve thousand dollars a month", (), None, None),
         ("it costs $10,000 0.4 $12,000 per person", (), None, None),
+        # a point inside a figure is part of the amount: 1.5 is not 15
+        ("it costs $1.5M 0.4 $15M per person", (), None, None),
         # deliberate repetitions and a narrowed restart stay
         ("No. No. No. It is fine", (), None, None),
         ("we split that across the United States and Asia, 0.4 across Asia. So how much", (), None, None),
@@ -857,6 +859,47 @@ def test_refrain_pause_and_uncertain_words():
     doubt = said("and the thing is 0.3 the thing is that quality matters")
     doubt[4]["recovered"] = True
     assert [c["clear"] for c in rework.repetitions(doubt)] == [False]
+
+
+def test_opening_sound_without_caption_is_no_proven_remainder(monkeypatch):
+    """Sound at the first picture goes on its own only when no word is found in it."""
+    db = np.full(300, -20.0)
+    db[30:60] = -70.0
+    heard = [(0.0, 0.3), (0.6, 3.0)]
+    words = said("Hello there", 0.65)
+    job = {}
+
+    def cut(ear):
+        monkeypatch.setattr(media, "hear", ear)
+        return media.opening_cut(None, db, [dict(w) for w in words], heard, 3.0, job)
+
+    asked = []
+    found = cut(lambda _s, a, b, _j: asked.append((a, b)) or ([], "Test"))
+    assert found["clear"] and found["start"] == 0.0 and 0.3 < found["end"] < 0.6
+    assert asked == [(0.0, found["end"])], "only the sound before the break is heard"
+    # A whole word there, or no way to listen: a person decides.
+    wow = [{"w": "Wow!", "s": 0.0, "e": 0.3, "p": 0.9}]
+    found = cut(lambda *_: (wow, "Test"))
+    assert not found["clear"] and "Anhören" in found["reason"]
+    found = cut(Mock(side_effect=transcribe.TranscriptionUnavailable("kein Modell")))
+    assert not found["clear"]
+    picked = rework.suggest(words, 40, [], 30, auto=True, extra=[found])
+    assert [c["applied"] for c in picked if c["kind"] == "start"] == [False]
+
+
+def test_passage_found_again_keeps_a_new_repetition():
+    def export(text):
+        return {"speech": {"words": said(text, 0.2, 0.25)}}
+
+    old = export("hello world 2.0 and then we talk about something else")
+    once = acceptance.locate(
+        old, export("fine 3.0 hello world 2.0 and then we talk"), (0.0, 2.0)
+    )
+    assert once[0] == pytest.approx(3.15, abs=0.01) and once[1] < 4.3
+    twice = export("fine 3.0 hello world 0.8 hello world 2.0 and then we talk")
+    a, b = acceptance.locate(old, twice, (0.0, 2.0))
+    region = acceptance.said(twice, a, b)
+    assert len(acceptance.occurrences(region, hearing.canon("hello world"))) == 2
 
 
 def test_cut_list_is_whole_frames_without_drift():
