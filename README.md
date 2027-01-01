@@ -6,7 +6,8 @@ Python 3.12 und FFmpeg installieren, den Ordner entpacken und **Start-Studio.cmd
 Unter **Schnittplatz → Testclip erzeugen** lässt sich die lokale Verarbeitung ohne Konten prüfen.
 Das Studio enthält ein deutsches Vue-Dashboard, CPU-Whisper, optionale lokale KI, YouTube und Content Rewards über MCP.
 Clips lassen sich prüfen, ohne neuen Whisper-Lauf korrigieren, terminieren und bis zur Gutschrift verfolgen.
-Uploads und Einreichungen brauchen eine Freigabe. Ein vollständiger Lauf mit angenommener Einreichung steht noch aus.
+Cloud-KI ist nach der Installation aus. Sie braucht ein bestätigtes Ausgabenlimit und getrennte Freigaben für Text, Bilder und Ton. Siehe [KI, Kosten und Datenfreigabe](WINDOWS.md#ki-kosten-und-datenfreigabe).
+Uploads und Einreichungen brauchen eine Freigabe. Unbeaufsichtigte Veröffentlichungen sind nicht freigeschaltet. Ein vollständiger Lauf mit angenommener Einreichung steht noch aus.
 
 Die folgende Originaldokumentation beschreibt das separate Upstream-Programm. Für das Windows-Studio gilt die [Anleitung dieses Forks](WINDOWS.md).
 

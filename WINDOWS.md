@@ -36,7 +36,58 @@ Die lokale Oberfläche erstellt aus einer freigegebenen Quelle eine Vorschau. Di
 
 ## Regelbetrieb
 
-Der Regelbetrieb nimmt neue Dateien aus einem freigegebenen Ordner, schneidet, prüft, terminiert und veröffentlicht innerhalb deiner Grenzen. Er lässt sich erst einschalten, wenn ein Clip dieser Kampagne auf diesem Kanal angenommen wurde. Im Profil dürfen keine Pflichtregeln offen sein. Die lokale KI muss laufen. Offene Befunde, geänderte Regeln, fehlende Nachweise, Ausnahmebegriffe oder eine unklare Textprüfung halten den Clip an.
+**Unbeaufsichtigte Veröffentlichungen sind in dieser Version nicht freigeschaltet.** Der Regelbetrieb nimmt neue Dateien aus einem freigegebenen Ordner, schneidet sie lokal, prüft sie und rechnet einen Termin innerhalb deiner Grenzen aus. Danach wartet der Clip auf deine Freigabe. **Probelauf starten** unter Kampagnen zeigt für alle fertigen Clips, welcher Termin möglich wäre oder was noch fehlt. Dabei wird nichts gesendet, und automatische Aufträge nutzen keine Cloud-KI.
+
+Einschalten lässt er sich erst, wenn ein Clip dieser Kampagne auf diesem Kanal angenommen wurde und im Profil keine Pflichtregeln offen sind.
+
+## KI, Kosten und Datenfreigabe
+
+Nach Installation und Update ist die Cloud aus. Alle Schritte funktionieren lokal weiter, mit Magnitude oder ganz ohne KI.
+
+**Einrichten unter Verbindungen → KI & Kosten**
+
+1. Ausgabenlimit mit Währung und Zeitraum bestätigen. Für EUR braucht das Studio Kurs, Quelle und Datum. Ohne bestätigtes Limit gibt es keine kostenpflichtige Anfrage.
+2. OpenAI-Schlüssel speichern und testen. Der Test liest nur den Modelleintrag und sendet keine Inhalte. Der Schlüssel liegt verschlüsselt in `openai.dpapi` und wird nie wieder angezeigt.
+3. Text, Einzelbilder und Ton getrennt erlauben.
+4. Je Aufgabe den Anbieter wählen und die Cloud einschalten.
+
+| Aufgabe | Was gesendet wird |
+|---|---|
+| Briefing auslesen | Text des Briefings |
+| Passagen bewerten | Transkript der Ausschnitte mit Umfeld |
+| Schreibweisen prüfen | Wörter des Ausschnitts und Briefing |
+| Titel, Beschreibung, Einstieg | Transkript, Regeln und Briefing |
+| Text und Zusammenhang prüfen | Transkript, Umfeld, Titel, Beschreibung, Briefing |
+| Text im fertigen Bild lesen | Bis zu 40 Einzelbilder des Clips mit 540 × 960 Pixeln |
+| Zweite Erkennung des Tons | Tonspur der ausgewählten Bereiche |
+
+Ein Kampagnenprofil kann die Cloud mit **Nur auf diesem Rechner verarbeiten** untersagen. Das Studio wechselt nie selbstständig den Anbieter.
+
+**So rechnet das Studio.** Vor jeder Anfrage reserviert es eine Obergrenze und ersetzt sie danach durch die gemeldete Nutzung. Reicht das Limit nicht, pausiert nur die Cloud-Aufgabe. Nach einem Verbindungsabbruch bleibt der Betrag als ungeklärt gesperrt, bis du ihn in der Abrechnung des Anbieters nachgesehen hast. Das Limit gilt nur für Anfragen des Studios. Zeiträume enden nach UTC.
+
+**Modelle und Preise.** Der Preisstand ist der 01.01.2027 mit `gpt-5.4-mini` und `gpt-transcribe`. Für andere Preise oder Modelle eine Datei `ki-modelle.json` in den Studio-Ordner legen. Preise stehen in Millionstel USD je Million Tokens oder je Minute:
+
+```json
+{
+  "version": "2027-02-01",
+  "source": "https://developers.openai.com/api/docs/pricing",
+  "models": {
+    "gpt-5.4-mini": {"provider": "openai", "abilities": ["text", "image"], "input": 750000, "cached": 75000, "output": 4500000, "effort": "low"},
+    "gpt-transcribe": {"provider": "openai", "abilities": ["audio"], "minute": 4500}
+  }
+}
+```
+
+`gpt-transcribe` liefert keine Wortzeiten. Whisper bleibt deshalb für alle Zeitmarken zuständig. Weicht die Zahl der Wörter ab, markiert das Studio die Zeit als geschätzt und verlangt eine Prüfung.
+
+**Zurück zum lokalen Betrieb.** Den Haken bei der Cloud-Verarbeitung entfernen und speichern. Der Schlüssel lässt sich getrennt löschen. YouTube und Content Rewards bleiben verbunden.
+
+## Fassungen, Unterbrechung und Original
+
+- **Fassungen.** Jede Änderung am Video erzeugt eine neue Fassung. Die Dateien der letzten drei bleiben zum Vergleichen und Wiederherstellen erhalten. Eine frühere Freigabe gilt danach nicht mehr.
+- **Automatische Korrektur.** Eindeutige Schreibfehler bestätigter Namen behebt das Studio in höchstens zwei Runden. Jede Änderung steht als Hinweis mit **Zurücknehmen** in der Liste. Selbst gelieferte Untertitel bleiben unverändert.
+- **Pausieren und abbrechen.** **Produktion pausieren** wirkt nach dem laufenden Schritt, auch auf Cloud-Anfragen. Fertige Clips bleiben, der Rest wird fortgesetzt.
+- **Original.** Standardmäßig löscht das Studio seine Kopie nach dem Schnitt. Auf Wunsch bleibt sie 1, 7 oder 30 Tage. Für **Anfang und Ende** oder einen unterbrochenen Stapel fragt es sonst nach genau derselben Datei und vergleicht die Prüfsumme.
 
 ## Nachweise und Auswertung
 
@@ -48,7 +99,8 @@ Der Regelbetrieb nimmt neue Dateien aus einem freigegebenen Ordner, schneidet, p
 ## Was noch nicht abgenommen ist
 
 - Ein vollständiger Lauf mit echter Kampagne, angenommener Einreichung und Gutschrift
-- Der 20VC-Test am Originalvideo. Die automatischen Tests bilden die sechs Stellen mit einem nachgestellten Transkript und Testbild nach. Sprecherzoom, Reaktion und Stimme brauchen die echte Aufnahme
+- Die OpenAI-Anbindung mit einem echten Schlüssel. Getestet sind Anfragen, Kosten und Fehlerfälle gegen einen nachgestellten Anbieter
+- Der 20VC-Test am Originalvideo. Die automatischen Tests bilden die Stellen mit einem nachgestellten Transkript und Testbild nach. Sprecherzoom, Reaktion und Stimme brauchen die echte Aufnahme
 - Die Anbindung an Content Rewards richtet sich nach der veröffentlichten [API-Dokumentation](https://docs.contentrewards.com/api-reference/mcp) und wurde mit nachgestellten Antworten getestet, nicht mit einem echten Konto. Restbudget und Enddatum übermittelt der Anbieter nicht. Das Studio zeigt sie als unbekannt, eine Frist lässt sich im Profil eintragen
 - Der Betrieb auf einem Server. Rechenzeit und Speicherbedarf je Clip stehen dafür unter **Auswertung**
 
@@ -196,9 +248,23 @@ Das Studio unterstützt eigene private Testclips sowie Kampagnen für ein allgem
 
 ## Lokale Daten und Entwicklung
 
-Die Oberfläche ist ausschließlich an 127.0.0.1 gebunden. Keine Portfreigabe einrichten. Sitzungen liegen per Windows-DPAPI an das Benutzerkonto gebunden im Studio-Ordner. Die Client-JSON, `state.json`, Briefings, Untertitel, Aufnahmen und Ergebnisse liegen dort als normale Dateien. Die kopierte Videoquelle wird nach Verarbeitung entfernt. Arbeitsdateien abgebrochener Aufträge können zurückbleiben. Berechtigungen bei Bedarf direkt bei Google und Content Rewards widerrufen.
+Die Oberfläche ist ausschließlich an 127.0.0.1 gebunden. Keine Portfreigabe einrichten. Sitzungen liegen per Windows-DPAPI an das Benutzerkonto gebunden im Studio-Ordner. Aufträge, Profile, Transkripte, Kosten und Belege stehen in `studio.sqlite3`. Die Client-JSON, Untertitel und Ergebnisse liegen daneben als normale Dateien. Die kopierte Videoquelle wird nach Verarbeitung entfernt, sofern du keine Aufbewahrung gewählt hast. Arbeitsdateien abgebrochener Aufträge können zurückbleiben. Berechtigungen bei Bedarf direkt bei Google und Content Rewards widerrufen.
 
 Der Fork verwendet ClipSmelts bestehende Module für Whisper, FFmpeg, Bildausschnitt, Audio und Untertitel. Das Studio verwaltet Aufträge unabhängig vom alten Autopiloten. Vue 3 wird lokal aus dem Paket trame-client geladen. Das Studio benutzt die [offizielle MCP-Schnittstelle](https://docs.contentrewards.com/api-reference/mcp) mit persönlicher OAuth-Anmeldung. Es gibt keinen Browser-Autopiloten und keinen Serverbetrieb.
+
+**Update und Sicherung.** Beim ersten Start übernimmt das Studio eine vorhandene `state.json` einmalig. Das Original liegt danach unverändert im Ordner `sicherungen` und als `state.json.uebernommen` im Studio-Ordner. Für die Rückkehr zu einer älteren Version das Studio beenden und `state.json.uebernommen` wieder in `state.json` umbenennen. Seitdem entstandene Clips und Uploads kennt die alte Version nicht, vor einem Upload deshalb YouTube Studio prüfen.
+
+Eine Sicherung anlegen oder einsetzen, während das Studio geschlossen ist:
+
+```powershell
+.\.venv-studio\Scripts\python.exe -m studio --sichern
+```
+
+```powershell
+.\.venv-studio\Scripts\python.exe -m studio --wiederherstellen "$env:LOCALAPPDATA\ClipSmelt\Studio\sicherungen\DATEI.sqlite3"
+```
+
+**Löschen.** Ein lokal gelöschter Clip verliert Dateien, Fassungen und Transkript. Kostenbuchungen und Upload-Belege bleiben, damit kein zweiter Upload entsteht. Videos auf YouTube und Einreichungen bleiben unberührt.
 
 Nach dem ersten Start im Repository testen. Die Suite nutzt FFmpeg und simulierte Anbieterantworten. Sie lädt nichts hoch.
 
@@ -213,3 +279,28 @@ In der alternativen Umgebung mit uv lauten die Testbefehle wie folgt.
 uv pip install --python .\.venv-studio-313\Scripts\python.exe pytest
 .\.venv-studio-313\Scripts\python.exe -m pytest -q studio
 ~~~
+
+## Abnahme unter Windows
+
+Die Entwicklung lief unter Linux. Diese Punkte sind dort nicht prüfbar und stehen unter Windows noch aus.
+
+| Prüfung | Erwartung |
+|---|---|
+| `Start-Studio.cmd` in neuer und vorhandener Umgebung | Installation läuft durch, Browser öffnet sich. Ein zweiter Start meldet „Das Studio läuft bereits" |
+| Update mit vorhandener `state.json` | Alte Clips, Profile und Uploads sind sichtbar, die Sicherung liegt in `sicherungen` |
+| Testclip ohne Internet | Vorschau mit Bild, Ton und Untertiteln |
+| Werbehinweis mit Windows-Stimme | Deutsch und Englisch hörbar, eigene WAV hat Vorrang |
+| Schlüssel speichern, Studio neu starten, löschen | Anzeige „gespeichert", nach dem Löschen fehlt `openai.dpapi`, die Konten bleiben verbunden |
+| Speichern unter …, Originaldatei erneut auswählen | Falsche Datei wird abgelehnt, die richtige setzt den Auftrag fort |
+| Videoordner auf anderes Laufwerk, Laufwerk trennen | Eigene Meldung für fehlendes Laufwerk, keine Dateien gelöscht |
+| Studio während eines Stapels beenden | Nach dem Neustart bleiben fertige Clips, nur der Rest läuft |
+
+Zusätzlich die Suite in der installierten Umgebung ausführen:
+
+```powershell
+.\.venv-studio\Scripts\python.exe -m pytest -q studio
+```
+
+```powershell
+.\.venv-studio-313\Scripts\python.exe -m pytest -q studio
+```
