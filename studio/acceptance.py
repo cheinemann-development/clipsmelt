@@ -199,9 +199,24 @@ def said(data, start, end, pad=0.0):
     ]
 
 
+def _reach(texts, known, k, step):
+    """The passage up to words of it said again: at least two, behind at most two others."""
+    while True:
+        n, other = k + step, 0
+        while 0 <= n < len(texts) and texts[n] not in known and other < 2:
+            n, other = n + step, other + 1
+        m = n
+        while 0 <= m < len(texts) and texts[m] in known:
+            m += step
+        if abs(m - n) < 2:
+            return k
+        k = m - step
+
+
 def locate(old, new, window):
     """Find the passage of `window` (seconds in the old export) in the new one by its words."""
-    want = [t["t"] for t in said(old, *window, pad=0.3)]
+    spoken = said(old, *window, pad=0.3)
+    want = [t["t"] for t in spoken]
     have = hearing.tokens(new["speech"]["words"])
     if len(want) < 2 or not have:
         return None
@@ -210,19 +225,16 @@ def locate(old, new, window):
     blocks = [b for b in match.get_matching_blocks() if b.size]
     if sum(b.size for b in blocks) < max(2, 0.4 * len(set(want))):
         return None
-    i, j = blocks[0].b, blocks[-1].b + blocks[-1].size - 1
-    # A phrase said again right beside the passage belongs to it. Otherwise a new
-    # repetition would fall outside the passage that is checked for exactly that.
+    # A phrase said again beside the passage belongs to it, also behind a word or two.
+    # Otherwise a new repetition would fall outside the passage checked for exactly that.
     known = set(want)
-    a = i
-    while a and texts[a - 1] in known:
-        a -= 1
-    b = j
-    while b + 1 < len(texts) and texts[b + 1] in known:
-        b += 1
-    i = a if i - a > 1 else i
-    j = b if b - j > 1 else j
-    return have[i]["s"] - 0.3, have[j]["e"] + 0.3
+    i = _reach(texts, known, blocks[0].b, -1)
+    j = _reach(texts, known, blocks[-1].b + blocks[-1].size - 1, 1)
+    # Room without words inside the old passage stays part of the new one: a phrase
+    # said again there, behind another word, must not fall outside either.
+    lead = max(0.3, spoken[0]["s"] - window[0])
+    tail = max(0.3, window[1] - spoken[-1]["e"])
+    return have[i]["s"] - lead, have[j]["e"] + tail
 
 
 # --- criteria ------------------------------------------------------------------
@@ -254,6 +266,8 @@ def describe(issue):
         return f"„{text}“ {a:.1f}–{b:.1f} s ein weiteres Mal hörbar, nicht untertitelt"
     if issue["kind"] == "uncaptioned":
         return f"„{text}“ {a:.1f}–{b:.1f} s hörbar, kein Untertitel"
+    if issue["kind"] == "wording" and not text:
+        return f"bei {a:.1f} s im Bild „{issue['shown']}“, im Ton nicht erkannt"
     if issue["kind"] == "wording":
         return f"bei {a:.1f} s gehört „{text}“" + (
             f", im Bild „{issue['shown']}“" if issue["shown"] else ""
@@ -931,6 +945,14 @@ def run(args):
         raise Stop(
             "Der Bericht enthält Messwerte und erkannten Text und muss außerhalb des Repositorys liegen."
         )
+    for given in (args.manifest, args.criteria, args.reference, args.candidate, args.logo):  # fmt: skip
+        if given and (
+            Path(given).resolve() == report
+            or (report.exists() and Path(given).exists() and report.samefile(given))
+        ):
+            raise Stop(
+                f"Der Bericht würde eine Eingabedatei überschreiben: {Path(given).name}. Anderen Pfad für --report wählen."
+            )
     try:
         manifest = json.loads(manifest_path.read_text("utf-8"))
         criteria = json.loads(Path(args.criteria).read_text("utf-8"))

@@ -327,6 +327,32 @@ def notices(spoken, language):
     return found
 
 
+def _unsaid(token, a, b, said, ignore, issues, beside):
+    """Whether a caption word of this moment has no spoken word that explains it."""
+    if token in LOST or token in SMALL or token in HESITATIONS:
+        return False
+    if any(x < b and a < y for x, y in ignore):
+        return False
+    # Already named beside the spoken words of that moment.
+    if any(
+        i["kind"] == "wording" and i["t"] - 1.5 < b and a < i["until"] + 1.5 and token in i["shown"].split()
+        for i in issues
+    ):  # fmt: skip
+        return False
+    # Written together with its neighbours, or heard a little differently.
+    around = [t["t"] for t in said if a - 1.5 < t["e"] and t["s"] < b + 1.5]
+    if token[0].isdigit() or token in claims.SCALES:
+        # Part of an amount that runs over several lines: the whole amount counts.
+        return not any(x[0].isdigit() and x in around for x in beside)
+    return not any(
+        alike(t, token)
+        or (len(t) >= 3 and t in token)
+        or (len(token) >= 5 and token in t)
+        or (len(token) <= 4 and len(t) == len(token) and sum(x != y for x, y in zip(t, token, strict=True)) == 1)
+        for t in around
+    )  # fmt: skip
+
+
 def compare(spoken, lines, words=None, ignore=()):
     """Spoken words of the finished file against the caption lines visible at that time.
 
@@ -419,24 +445,45 @@ def compare(spoken, lines, words=None, ignore=()):
         if shown_words
         else [(a, b, t, 1.5, 0.7) for a, b, toks in shown for t in toks]
     )
+    # Caption words nobody said are looked for in the main reading only: the other
+    # readings of a picture are its misreadings.
+    plain = (
+        {(w["s"], w["e"], w["t"]) for w in shown_words}
+        if shown_words
+        else {(a, b, t) for a, b, text in main for t in canon(text)}
+    )
+    unsaid = {}
     for a, b, token, early, late in targets:
         if len(token) < 3 and not token[0].isdigit():
             continue
         same = [t for t in said if alike(t["t"], token)]
-        if not same or any(t["s"] - early <= a <= t["e"] + late for t in same):
+        if any(t["s"] - early <= a <= t["e"] + late for t in same):
             continue
-        best = min(same, key=lambda t: abs(t["s"] - a))
-        ahead = best["s"] - a
-        if abs(ahead) <= 6:
-            issues.append(
-                {
-                    "kind": "sync",
-                    "t": round(a, 2),
-                    "until": round(b, 2),
-                    "text": token,
-                    "ahead": round(ahead, 2),
-                }
+        best = min(same, key=lambda t: abs(t["s"] - a)) if same else None
+        ahead = best["s"] - a if best else None
+        if best is None or abs(ahead) > 6:
+            # Shown, but said nowhere near: an added word can turn the statement around.
+            beside = canon(
+                " ".join(text for s, e, text in main if s - 0.7 < b and a < e + 0.7)
             )
+            if (a, b, token) in plain and _unsaid(
+                token, a, b, said, ignore, issues, beside
+            ):
+                unsaid.setdefault((a, b), []).append(token)
+            continue
+        issues.append(
+            {
+                "kind": "sync",
+                "t": round(a, 2),
+                "until": round(b, 2),
+                "text": token,
+                "ahead": round(ahead, 2),
+            }
+        )
+    issues += [
+        {"kind": "wording", "t": round(a, 2), "until": round(b, 2), "text": "", "shown": " ".join(dict.fromkeys(found))}
+        for (a, b), found in unsaid.items()
+    ]  # fmt: skip
     seen, result = set(), []
     for item in sorted(issues, key=lambda i: i["t"]):
         mark = (item["kind"], item["t"], item["text"])

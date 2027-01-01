@@ -342,6 +342,12 @@ def collect(job, edit=None, similar=()):
                       f"Von {a:.1f} bis {b:.1f} s ist „{text}“ zu hören, aber nicht zu lesen.",
                       until=b, observed=text)
             )  # fmt: skip
+        elif item["kind"] == "wording" and not text:
+            found.append(
+                entry("check", "speech", a, "Untertitelwort ohne Beleg im Ton",
+                      f"Bei {a:.1f} s steht „{item['shown']}“ im Untertitel, im Ton wurde es nicht erkannt. "
+                      "Anhören und entscheiden.", until=b, observed="")
+            )  # fmt: skip
         elif item["kind"] == "wording":
             found.append(
                 entry("check", "speech", a, "Wortlaut weicht vom Ton ab",

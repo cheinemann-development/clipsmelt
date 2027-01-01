@@ -920,11 +920,24 @@ def test_passage_found_again_keeps_a_new_repetition():
     once = acceptance.locate(
         old, export("fine 3.0 hello world 2.0 and then we talk"), (0.0, 2.0)
     )
-    assert once[0] == pytest.approx(3.15, abs=0.01) and once[1] < 4.3
+    assert once[0] == pytest.approx(3.15, abs=0.01) and 4.3 < once[1] < 5.9
     twice = export("fine 3.0 hello world 0.8 hello world 2.0 and then we talk")
     a, b = acceptance.locate(old, twice, (0.0, 2.0))
     region = acceptance.said(twice, a, b)
     assert len(acceptance.occurrences(region, hearing.canon("hello world"))) == 2
+    # Said again behind another word, where the old passage had room without words.
+    apart = export("fine 3.0 hello world and 0.6 hello world 2.0 and then we talk")
+    a, b = acceptance.locate(old, apart, (0.0, 2.0))
+    region = acceptance.said(apart, a, b)
+    assert len(acceptance.occurrences(region, hearing.canon("hello world"))) == 2
+    # Also when the old passage had no such room. Without a repetition it stays narrow.
+    a, b = acceptance.locate(old, apart, (0.1, 0.7))
+    region = acceptance.said(apart, a, b)
+    assert len(acceptance.occurrences(region, hearing.canon("hello world"))) == 2
+    tight = acceptance.locate(
+        old, export("fine 3.0 hello world 2.0 and then we talk"), (0.1, 0.7)
+    )
+    assert tight[1] == pytest.approx(3.925 + 0.3, abs=0.01)
 
 
 def test_cut_list_is_whole_frames_without_drift():
@@ -1161,6 +1174,14 @@ def test_sound_against_captions():
     assert (
         hearing.compare(denied, [(1.0, 3.4, "WEARE NOT SELLING ANOTHERCOMPANY")]) == []
     )
+    # A caption word nobody said can turn the statement around. A filler cannot.
+    plain = said("we are selling")
+    found = hearing.compare(plain, [(1.0, 2.2, "WE ARE NOT SELLING")])
+    assert [(i["kind"], i["text"], i["shown"]) for i in found] == [("wording", "", "not")]  # fmt: skip
+    assert "im Ton nicht erkannt" in acceptance.describe(found[0])
+    assert hearing.compare(plain, [(1.0, 2.2, "SO WE ARE SELLING")]) == []
+    # Only the main reading of a picture counts for that, not one of its misreadings.
+    assert hearing.compare(plain, [(1.0, 2.2, "WE ARE SELLING WE ARE NOT SELLING", "WE ARE SELLING")]) == []  # fmt: skip
     # Neither do its spoken neighbours in another order: a + not + her is not „another“.
     denied = said("not a word to her")
     found = hearing.compare(denied, [(1.0, 3.0, "ANOTHER WORD TO HER")])
@@ -1313,6 +1334,25 @@ def test_acceptance_needs_the_requested_file(tmp_path, small, capsys):
         ]
     )
     assert code == 2 and not inside.exists() and "außerhalb" in capsys.readouterr().err
+    # A report never replaces a file it was made from.
+    catalogue = (tmp_path / "cases.json").read_bytes()
+    for given in (
+        tmp_path / "cases.json",
+        tmp_path / "." / "sub" / ".." / "cases.json",
+    ):
+        code = acceptance.main(
+            ["--reference", str(path), "--manifest", str(tmp_path / "cases.json"), "--report", str(given)]
+        )  # fmt: skip
+        assert code == 2 and "überschreiben" in capsys.readouterr().err
+    assert (tmp_path / "cases.json").read_bytes() == catalogue
+    code = acceptance.main(
+        ["--reference", str(path), "--manifest", str(tmp_path / "cases.json"), "--report", str(path)]
+    )  # fmt: skip
+    assert (
+        code == 2
+        and "überschreiben" in capsys.readouterr().err
+        and path.stat().st_size > 1000
+    )
 
 
 def test_acceptance_without_speech_or_text_recognition_blocks_exactly_those_points(
