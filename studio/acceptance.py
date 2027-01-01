@@ -27,10 +27,12 @@ from difflib import SequenceMatcher
 from pathlib import Path
 
 import cv2
+import numpy as np
 
 from clipagent.media import ffmpeg as ff
 
 from . import claims, hearing, media, ocr, polish, quality, rework
+from .accounts import Problem
 
 PASSED, FAILED, OPEN, BLOCKED = (
     "bestanden",
@@ -99,7 +101,7 @@ def analyse(path, language, hear, cache=None, step=0.1, tag=""):
         "video": {
             "width": info.width,
             "height": info.height,
-            "fps": round(info.fps, 3),
+            "fps": round(info.fps, 3) if info.fps else None,
             "duration": round(info.duration, 3),
             "audio": info.has_audio,
             "audio_rate": int(audio.get("sample_rate") or 0),
@@ -346,7 +348,8 @@ def hook(c, rule):
         problems.append("nennt nicht den geforderten Betrag mit Einschränkung")
     if rule.get("period") and rule["period"] not in polish._named(polish.PERIODS, text):
         problems.append("nennt den Zeitraum nicht")
-    if not need_speech(c.data):
+    unheard = need_speech(c.data)
+    if not unheard:
         spoken = " ".join(w["w"] for w in c.data["speech"]["words"])
         for doubt in polish.hook_check(text, spoken):
             problems.append(f"{polish.REASONS[doubt['reason']]} („{doubt['raw']}“)")
@@ -356,6 +359,9 @@ def hook(c, rule):
             f"Einstieg „{text}“: " + "; ".join(dict.fromkeys(problems)) + ".",
             evidence,
         )
+    if unheard:
+        # Readable, but whether it is said like this stays unproven without the sound.
+        return unheard[0], f"Einstieg „{text}“ lesbar. {unheard[1]}", evidence
     return (
         PASSED,
         f"Einstieg „{text}“ von {best['first']:.1f} bis {best['last']:.1f} s lesbar und im Ton belegt.",
@@ -444,6 +450,14 @@ def said_once(c, rule):
     evidence["abweichungen"] = issues
     if problems:
         return FAILED, "; ".join(dict.fromkeys(problems)) + ".", evidence
+    if issues:
+        return (
+            OPEN,
+            f"„{rule['phrase']}“ einmal bei {hits[0][0]:.1f} s, der Wortlaut im Bild weicht aber ab, bitte anhören: "
+            + "; ".join(describe(i) for i in issues)
+            + ".",
+            evidence,
+        )
     return (
         PASSED,
         f"„{rule['phrase']}“ einmal bei {hits[0][0]:.1f} s, Untertitel dazu sichtbar und zeitgleich.",
@@ -635,16 +649,31 @@ def overlays(c, rule):
     if missing := need_text(c.data):
         return missing
     static = c.data["text"]["static"]
-    # The reader confuses the letter O with a zero, so both count as the same.
-    have = " ".join(ocr.fold(s["text"]).replace("o", "0") for s in static)
-    evidence = {"durchgehend": [[s["text"], s["share"]] for s in static]}
+    # Read closely at the start and every two seconds afterwards: one missed reading
+    # at either end is tolerated, a later start or an earlier end is not.
+    length = c.data["video"]["duration"]
+    whole = [s for s in static if s["first"] <= 0.5 and s["last"] >= length - 4.5]
+
+    def joined(items):
+        # The reader confuses the letter O with a zero, so both count as the same.
+        return " ".join(ocr.fold(s["text"]).replace("o", "0") for s in items)
+
+    evidence = {
+        "durchgehend": [[s["text"], s["share"], s["first"], s["last"]] for s in static]
+    }
     problems = []
-    label = ocr.fold(rule["label"]).replace("o", "0")
-    if label not in have:
-        problems.append("Werbekennzeichnung nicht durchgehend lesbar")
-    for name in rule.get("logo_text", []):
-        if ocr.fold(name).replace("o", "0") not in have:
-            problems.append(f"Logotext „{name}“ nicht durchgehend lesbar")
+    for name, title in [(rule["label"], "Werbekennzeichnung")] + [
+        (n, f"Logotext „{n}“") for n in rule.get("logo_text", [])
+    ]:
+        key = ocr.fold(name).replace("o", "0")
+        if key in joined(whole):
+            continue
+        part = next((s for s in static if key in joined([s])), None)
+        problems.append(
+            f"{title} nur von {part['first']:.1f} bis {part['last']:.1f} s lesbar"
+            if part
+            else f"{title} nicht durchgehend lesbar"
+        )
     for i, one in enumerate(static):
         for two in static[i + 1 :]:
             a, b, a2, b2 = one["box"]
@@ -670,9 +699,12 @@ def asset(c, rule):
             "Kein freigegebenes Logo übergeben (--logo). Herkunft von Hand prüfen.",
             {},
         )
-    logo = cv2.imread(str(c.logo), cv2.IMREAD_UNCHANGED)
-    if logo is None or logo.ndim != 3 or logo.shape[2] != 4:
-        return BLOCKED, "Logo-Datei nicht lesbar. PNG mit Transparenz erwartet.", {}
+    try:
+        # The same preparation as for a profile: transparency, trimmed margins, final size.
+        prepared = quality.briefing.normalize_logo(Path(c.logo).read_bytes())
+    except (OSError, Problem) as exc:
+        return BLOCKED, f"Logo-Datei nicht verwendbar: {exc}", {}
+    logo = cv2.imdecode(np.frombuffer(prepared, dtype=np.uint8), cv2.IMREAD_UNCHANGED)
     video, hits, taken = cv2.VideoCapture(str(c.path)), 0, 0
     try:
         total = int(video.get(cv2.CAP_PROP_FRAME_COUNT))
@@ -703,10 +735,13 @@ def asset(c, rule):
 def file_format(c, rule):
     video, profile = c.data["video"], c.profile
     problems = []
-    if (video["width"], video["height"]) != (1080, 1920):
-        problems.append(f"{video['width']}×{video['height']} statt 1080×1920")
-    if abs(video["fps"] - 30) > 0.01:
-        problems.append(f"{video['fps']} statt 30 Bilder/s")
+    if not video["width"] or not video["fps"]:
+        problems.append("keine Bildspur mit Bildrate")
+    else:
+        if (video["width"], video["height"]) != (1080, 1920):
+            problems.append(f"{video['width']}×{video['height']} statt 1080×1920")
+        if abs(video["fps"] - 30) > 0.01:
+            problems.append(f"{video['fps']} statt 30 Bilder/s")
     low, high = profile.get("min_seconds", 0), profile.get("max_seconds", 1e9)
     if not low - 0.1 <= video["duration"] <= high + 0.1:
         problems.append(f"{video['duration']:.1f} s statt {low}–{high} s")
@@ -767,6 +802,9 @@ KINDS = {
     "format": (file_format, "ffprobe, vollständiges Dekodieren"),
     "whole": (whole, "Spracherkennung je Passage, Texterkennung im Bild"),
 }
+# These look at the first pictures and seconds of any export. Everything else is
+# found again by what is said there, even if its old passage began at zero.
+OPENING = {"clean_start", "hook"}
 # Checked for every export, whatever the catalogue lists.
 ALWAYS = [
     ("datei", "format", "Format und Länge nach Profil, Datei vollständig."),
@@ -796,7 +834,8 @@ def judge(case, check, rules, old=None, mapped=False):
     if mapped and window:
         # Times of the catalogue belong to the old export. From its start they hold for
         # any export, every other passage is found again by what is said there.
-        if window[0] == 0 or (
+        kinds = {rule["kind"] for rule in rules or []}
+        if (window[0] == 0 and kinds <= OPENING) or (
             old and window[1] - window[0] >= 0.8 * old["video"]["duration"]
         ):
             new = (
@@ -945,10 +984,14 @@ def run(args):
         if r["agreement"] in ("Fehler nicht erkannt", "unerwarteter Fehler")
     ]
     undecided = [r["id"] for r in labelled if r["agreement"] == "nicht entschieden"]
+    unproven = [
+        r["id"] for r in labelled if r["id"] in undecided and r["label"] == "fail"
+    ]
     if candidate is None:
         test = (
             "blockiert" if counts[BLOCKED]
             else "Prüfung weicht von den Anmerkungen ab: " + ", ".join(missed) if missed
+            else "Angemerkter Fehler nicht nachgewiesen: " + ", ".join(unproven) if unproven
             else "Fehler wie erwartet erkannt" + (f" · nicht entschieden: {', '.join(undecided)}" if undecided else "")
         )  # fmt: skip
     else:
@@ -991,7 +1034,7 @@ def run(args):
     if counts[BLOCKED]:
         return 2
     if candidate is None:
-        return 1 if missed else 0
+        return 1 if missed or unproven else 0
     return 1 if counts[FAILED] else 3 if counts[OPEN] else 0
 
 

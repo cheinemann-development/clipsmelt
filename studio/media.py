@@ -806,6 +806,20 @@ def framing(scene, job, edit, info):
     )
 
 
+def still(scene, parts, words, at, length):
+    """Whether the cut sound is quiet from `at` for `length` seconds, measured by level."""
+    try:
+        db = hearing.envelope(hearing.samples(scene))
+    except (OSError, ValueError):
+        return False
+    level = hearing.talking(db, [(w["s"], w["e"]) for w in words])
+    moments = [
+        rework.unmoved(at + k * hearing.STEP, parts)
+        for k in range(int(length / hearing.STEP) + 1)
+    ]
+    return hearing.silent(db, level, moments)
+
+
 def compose(folder, job, edit, logo=None):
     """Render scene.mp4 and the edit decisions into folder/work. Nothing else is touched."""
     scene = folder / edit.get("scene_file", "scene.mp4")
@@ -838,11 +852,16 @@ def compose(folder, job, edit, logo=None):
         # The recording may open or close with silence. Only its sound needs room.
         said = hearing.audible(voice) or (0.0, spoken)
         need = said[1] - said[0]
+        # The sound of the recording cannot begin before its own opening silence is over.
         gap = disclosure.placement(
-            words, 0, length, need, speech, hearing.SAFETY, hearing.SAFETY
+            words, 0, length, need, speech, hearing.SAFETY, hearing.SAFETY, said[0]
         )
+        if gap is not None and not speech:
+            # Nothing was heard in this scene at all, so a gap between captions proves
+            # no pause. The level of the cut sound has to show it.
+            gap = gap if still(scene, parts, edit["words"], gap, need) else None
         if gap is not None:
-            offset = round(max(0.0, gap - said[0]), 3)
+            offset = round(gap - said[0], 3)
         elif length + said[1] + 0.12 <= job["high"] and said[1] + 0.12 <= 9.9:
             # Hold the first picture, then let the conversation start cleanly.
             lead = math.ceil((said[1] + 0.12) * rework.FPS) / rework.FPS

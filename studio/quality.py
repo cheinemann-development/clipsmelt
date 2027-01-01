@@ -95,12 +95,9 @@ def speech(path, job):
     dropped. None: nothing to compare. „open“: no local speech model, so a person
     has to listen.
     """
-    if (
-        job.get("demo")
-        or job.get("profile") == "rap"
-        or job.get("speech") == "subtitles"
-        or not job.get("timeline")
-    ):
+    # Delivered captions are compared as well: they say nothing about a second
+    # start that is still in the sound.
+    if job.get("demo") or job.get("profile") == "rap" or not job.get("timeline"):
         return None
     key = job.get("base_hash") or str(path)
     try:
@@ -111,15 +108,18 @@ def speech(path, job):
         words, model = _spoken[key]
     except media.SILENT:
         return {"open": "Lokales Sprachmodell nicht verfügbar."}
-    if not words:
-        # Captions without a single recognised word prove nothing about the sound.
-        return {"open": "Im fertigen Ton wurde keine Sprache erkannt."}
     span = job.get("voice_span")
     ignore = [(span[0] - 0.15, span[1] + 0.15)] if span else []
+    talk = [
+        w for w in words if not any(a <= (w["s"] + w["e"]) / 2 <= b for a, b in ignore)
+    ]
+    if not talk:
+        # Captions without a single recognised word of the conversation prove nothing.
+        return {"open": "Im fertigen Ton wurde kein Gespräch erkannt."}
     lines = ocr.spans(path.parent / "captions.ass")
     return {
         "model": model,
-        "words": len(words),
+        "words": len(talk),
         "issues": hearing.compare(words, lines, job["timeline"], ignore),
     }
 

@@ -12,7 +12,7 @@ createApp({
     guides:false,picture:'',past:null,border:{start:0,end:0},autoCut:true,autoFix:true,keepDays:0,sourceSize:0,aiCap:'',limitCurrency:'usd',aiForm:{enabled:false,allow:{},tasks:[]},
     zone:Intl.DateTimeFormat().resolvedOptions().timeZone,
     taskLabels:{unhalt:'Fortsetzen',unpause:'Fortsetzen',reconcile:'Abgleichen',resume:'Fortsetzen',submit:'Einreichen'},
-    briefLine:0, termInput:'', aud:{languages:[],countries:''}, caption:null, captionSaved:'', timed:-1, shots:[], cutChoice:[], version:'', playhead:0,
+    briefLine:0, termInput:'', aud:{languages:[],countries:''}, caption:null, captionSaved:'', wordAt:-1, shots:[], cutChoice:[], version:'', playhead:0,
     when:'', gap:60, picked:[], period:'all', lastTouch:0,
     autoVoice:true,speakerZoom:true,cache:true, editor:null, timed:false, logo:null, tagInput:'', renderTags:'',
     edits:{}, storageInput:'', exporting:false, saved:'', autoMetrics:localStorage.getItem('autoMetrics')==='yes', count:1, resetKey:0, useAI:true, hook:'', profile:'speech',whisper:'auto',
@@ -233,9 +233,9 @@ createApp({
     // Scene and clip differ by removed passages and the optional still opening.
     gone(){return (this.job?.suggestions||[]).filter(c=>c.applied).sort((a,b)=>a.start-b.start)},
     clipTime(t){return this.gone().reduce((x,c)=>x-Math.max(0,Math.min(t,c.end)-c.start),t)+(this.job?.lead||0)},
-    sceneTime(t){
+    sceneTime(t,end=false){
       let x=Math.max(0,t-(this.job?.lead||0))
-      for(const c of this.gone())if(x>=c.start)x+=c.end-c.start
+      for(const c of this.gone())if(end?x>c.start:x>=c.start)x+=c.end-c.start
       return x
     },
     seek(t,play=false){
@@ -262,7 +262,7 @@ createApp({
       const data=await r.json()
       if(this.job?.id!==id)return
       this.caption=data.words.map(w=>({w:w.w,s:w.s,e:w.e}))
-      this.timed=-1
+      this.wordAt=-1
       this.captionSaved=JSON.stringify(this.caption)
     },
     async addWord(from,to){
@@ -278,25 +278,27 @@ createApp({
       const word={w:'',s:Math.round(s*1000)/1000,e:Math.round(e*1000)/1000}
       this.caption.push(word)
       this.caption.sort((a,b)=>a.s-b.s)
-      this.timed=this.caption.indexOf(word)
+      this.wordAt=this.caption.indexOf(word)
       this.$nextTick(()=>document.querySelectorAll('.word input')[this.caption.findIndex(w=>w.s===word.s&&!w.w)]?.focus())
     },
     // Start and end of one caption word, typed as clip time and kept between its neighbours.
     setTime(key,value){
-      const w=this.caption[this.timed],clip=Number(value)
+      const w=this.caption[this.wordAt],clip=Number(value)
       if(!w||!Number.isFinite(clip))return
-      const before=this.caption[this.timed-1],after=this.caption[this.timed+1]
-      let t=this.sceneTime(clip)
-      if(key==='s')t=Math.min(Math.max(t,before?before.e:0),w.e-0.05)
-      else t=Math.max(Math.min(t,after?after.s:this.job.scene),w.s+0.05)
+      const before=this.caption[this.wordAt-1],after=this.caption[this.wordAt+1]
+      // An end at a removed passage belongs to the part before it. The shortest length
+      // never pushes a border past the neighbouring word.
+      let t=this.sceneTime(clip,key==='e')
+      if(key==='s'){const low=before?before.e:0;t=Math.min(Math.max(t,low),Math.max(low,w.e-0.05))}
+      else{const high=after?after.s:this.job.scene;t=Math.max(Math.min(t,high),Math.min(high,w.s+0.05))}
       w[key]=Math.round(t*1000)/1000
     },
     async showWord(at){
       if(!this.caption)await this.loadCaptions()
       if(!this.caption)return
       const t=this.sceneTime(at)
-      this.timed=this.caption.findIndex(w=>w.e>t-0.05)
-      this.$nextTick(()=>document.querySelectorAll('.word input')[this.timed]?.focus())
+      this.wordAt=this.caption.findIndex(w=>w.e>t-0.05)
+      this.$nextTick(()=>document.querySelectorAll('.word input')[this.wordAt]?.focus())
     },
     compare(ids){
       const applied=this.job.suggestions.filter(c=>c.applied).map(c=>c.id)

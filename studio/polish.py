@@ -302,12 +302,21 @@ REFERENCES = {
     "person": r"(?:a|per|each|every)\s+(?:person|head|employee)|per capita|(?:pro|je)\s+(?:person|kopf|mitarbeiter)",
     "user": r"(?:a|per|each|every)\s+(?:user|seat|customer)|(?:pro|je)\s+(?:nutzer|kunde)",
 }
+# What a limiting word says. „Over“ in the opening and „under“ in the clip are opposites.
+LIMITS = {
+    "over": r"over|more than|above|at least|upwards of|über|mehr als|mindestens|gut",
+    "under": r"under|less than|below|at most|up to|unter|weniger als|höchstens|bis zu",
+    "about": r"about|around|nearly|almost|close to|roughly|approximately|etwa|rund|fast|knapp|circa|ca|ungefähr",
+}
 REASONS = {
     "missing": "Betrag kommt im Clip nicht vor",
     "limit": "Einschränkung wie „over“ fehlt",
+    "wrong_limit": "Einschränkung passt nicht zum Gesagten",
     "period": "Zeitraum fehlt",
     "wrong_period": "Zeitraum passt nicht zum Gesagten",
+    "reference": "Bezugsgröße fehlt",
     "wrong_reference": "Bezugsgröße passt nicht zum Gesagten",
+    "mixed": "Zeitraum, Bezug und Einschränkung stammen aus verschiedenen Aussagen",
 }
 
 
@@ -315,79 +324,131 @@ def _named(patterns, text):
     return {k for k, p in patterns.items() if re.search(rf"\b(?:{p})\b", text, re.I)}
 
 
-def _sentences(text, value):
-    """The sentences in which this amount is said."""
-    return [
-        s
-        for s in re.split(r"(?<=[.!?])\s+", text)
-        if any(
-            abs(n["value"] - value) <= 1e-6 * max(1, abs(value))
-            for n in claims.numbers(s)
-        )
-    ]
+def mentions(text):
+    """Every amount with what is said about this very amount.
+
+    What follows an amount up to the next one belongs to it, a limiting word stands
+    right in front of it. Only the first amount of a sentence also takes a period
+    or reference from the words before it.
+    """
+    found = []
+    for sentence in re.split(r"(?<=[.!?])\s+", text):
+        words, items = sentence.split(), claims.numbers(sentence)
+        for n, item in enumerate(items):
+            i, j = item["at"]
+            left = items[n - 1]["at"][1] if n else 0
+            right = items[n + 1]["at"][0] if n + 1 < len(items) else len(words)
+            before, after = " ".join(words[left:i]), " ".join(words[j:right])
+            limit = max(
+                (
+                    (m.end(), kind, m[0].casefold())
+                    for kind, pattern in LIMITS.items()
+                    for m in re.finditer(
+                        rf"\b(?:{pattern})\b",
+                        " ".join(words[max(left, i - 4) : i]),
+                        re.I,
+                    )
+                ),
+                default=(0, "", ""),
+            )
+            money = re.search(
+                r"[$€£]|dollars?|euros?|pounds?", f"{item['raw']} {after}", re.I
+            )
+            found.append(
+                {
+                    "value": item["value"],
+                    "raw": item["raw"],
+                    "limit": limit[1],
+                    "word": limit[2],
+                    "periods": _named(PERIODS, after)
+                    or (set() if n else _named(PERIODS, before)),
+                    "references": _named(REFERENCES, after)
+                    or (set() if n else _named(REFERENCES, before)),
+                    "money": money[0].casefold() if money else "",
+                }
+            )
+    return found
+
+
+def _about(m):
+    """What a mention states beyond the bare figure."""
+    return (
+        ({("limit", m["limit"])} if m["limit"] else set())
+        | {("period", p) for p in m["periods"]}
+        | {("reference", r) for r in m["references"]}
+    )
+
+
+def _same(value, found):
+    return [m for m in found if abs(m["value"] - value) <= 1e-6 * max(1, abs(value))]
 
 
 def hook_check(hook, spoken):
     """An opening against what is said: amount, limit, period and what it refers to.
 
+    All of it has to be said about one and the same mention of the amount.
     Returns [{raw, reason}]. Empty means every figure of the opening is said like this.
     """
     found = list(claims.unsupported(hook, spoken))
     done = {item["raw"] for item in found}
-    periods, references = _named(PERIODS, hook), _named(REFERENCES, hook)
-    for item in claims.numbers(hook):
-        if item["raw"] in done:
+    said = mentions(spoken)
+    for item in mentions(hook):
+        same = _same(item["value"], said)
+        if item["raw"] in done or not same:
             continue
-        said = _sentences(spoken, item["value"])
-        if not said:
-            continue
-        said_periods = [_named(PERIODS, s) for s in said]
-        said_refs = [_named(REFERENCES, s) for s in said]
-        if periods and not any(periods & p for p in said_periods):
-            found.append({"raw": item["raw"], "reason": "wrong_period"})
-        elif not periods and all(said_periods):
-            found.append({"raw": item["raw"], "reason": "period"})
-        if references and not any(references & r for r in said_refs):
-            found.append({"raw": item["raw"], "reason": "wrong_reference"})
+        want = _about(item)
+        if not any(want <= _about(m) for m in same):
+            wrong = [
+                kind
+                for kind, name in sorted(want)
+                if not any((kind, name) in _about(m) for m in same)
+            ]
+            found += [
+                {"raw": item["raw"], "reason": f"wrong_{kind}"}
+                for kind in dict.fromkeys(wrong)
+            ] or [{"raw": item["raw"], "reason": "mixed"}]
+        # A false start or a short repeat says less. The complete statements decide
+        # what the opening must not leave out.
+        full = [m for m in same if not any(_about(m) < _about(o) for o in same)]
+        for kind in ("period", "reference"):
+            if not item[f"{kind}s"] and all(m[f"{kind}s"] for m in full):
+                found.append({"raw": item["raw"], "reason": kind})
     return found
 
 
 def amount_hook(text):
-    """The largest amount of the clip with its limit and period, in the speaker's own terms."""
-    best = None
-    for item in claims.numbers(text):
-        if item["value"] < 1000 or not item["limit"]:
-            continue
-        said = _sentences(text, item["value"])
-        period = next((p for s in said for p in sorted(_named(PERIODS, s))), None)
-        if period and (best is None or item["value"] > best[0]):
-            best = (item["value"], period, said[0])
+    """The largest amount of the clip with its limit, period and reference, as the speaker says it."""
+    simple = ("over", "under", "nearly", "almost", "about", "über", "unter", "fast", "rund")  # fmt: skip
+    best = max(
+        (
+            m
+            for m in mentions(text)
+            if m["value"] >= 1000 and m["word"] in simple and m["periods"]
+        ),
+        key=lambda m: (m["value"], len(_about(m))),
+        default=None,
+    )
     if not best:
         return ""
-    value, period, sentence = best
-    limit = next(
-        (w for w in ("over", "under", "nearly", "almost", "about", "über", "unter", "fast", "rund")
-         if re.search(rf"\b{w}\b", sentence, re.I)),
-        "",
-    )  # fmt: skip
-    if not limit:
-        return ""
+    value, limit = best["value"], best["word"]
     english = limit in ("over", "under", "nearly", "almost", "about")
     size = (
         f"{value / 1e9:g}B" if value >= 1e9 else f"{value / 1e6:g}M" if value >= 1e6 else f"{value / 1e3:g}K"
     )  # fmt: skip
-    money = re.search(r"[$€£]|dollars?|euros?", sentence, re.I)
+    money = best["money"]
     sign = (
         ""
         if not money
         else "€"
-        if money[0].casefold().startswith(("€", "euro"))
+        if money.startswith(("€", "euro"))
         else "£"
-        if money[0] == "£"
+        if money.startswith(("£", "pound"))
         else "$"
     )
-    words = {"month": ("a month", "im Monat"), "year": ("a year", "im Jahr"), "week": ("a week", "pro Woche"), "day": ("a day", "pro Tag")}  # fmt: skip
-    hook = f"{limit.capitalize()} {sign}{size} {words[period][0 if english else 1]}?"
+    words = {"month": ("a month", "im Monat"), "year": ("a year", "im Jahr"), "week": ("a week", "pro Woche"), "day": ("a day", "pro Tag"),
+             "person": ("per person", "pro Person"), "user": ("per user", "pro Nutzer")}  # fmt: skip
+    rest = [sorted(best["periods"])[0], *sorted(best["references"])[:1]]
+    hook = f"{limit.capitalize()} {sign}{size} {' '.join(words[r][0 if english else 1] for r in rest)}?"
     return hook if not hook_check(hook, text) else ""
 
 

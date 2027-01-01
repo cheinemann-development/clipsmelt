@@ -8,6 +8,7 @@ is replaced by a level meter, the voice of the notice by a generated sound. FFmp
 the cut list, the mix and all checks are real. Nothing here needs a private file.
 """
 
+import hashlib
 import json
 import shutil
 import sqlite3
@@ -26,9 +27,11 @@ from . import (
     disclosure,
     editorial,
     hearing,
+    history,
     media,
     ocr,
     polish,
+    quality,
     rework,
     store,
 )
@@ -301,7 +304,7 @@ def talk(rendered, tmp_path, monkeypatch):
     with sqlite3.connect(target / store.NAME) as db:
         db.execute(
             "update jobs set body=replace(body, ?, ?)",
-            (json.dumps(str(root)), json.dumps(str(target))),
+            (store.dump(str(root)), store.dump(str(target))),
         )
     db.close()
     studio = Studio(target)
@@ -919,6 +922,74 @@ def test_notice_needs_a_real_gap_in_the_sound():
         words, 0, 6, 1.0, [(1.0, 2.3), (4.2, 5.4)], hearing.SAFETY, hearing.SAFETY
     )
     assert 2.3 + hearing.SAFETY <= at and at + 1.0 + hearing.SAFETY <= 4.2 + 1e-6
+    # A recording that opens with half a second of silence cannot sound before that:
+    # the second before the talk is then too short, the later pause is taken.
+    talk = [(1.0, 2.3), (4.2, 5.4)]
+    safe = (hearing.SAFETY, hearing.SAFETY)
+    assert disclosure.placement(words, 0, 6, 0.8, talk, *safe) == 0
+    assert disclosure.placement(words, 0, 6, 0.8, talk, *safe, 0.5) >= 2.3
+
+
+def test_level_decides_when_nothing_was_heard(tmp_path):
+    # Two tones with a pause: the level shows the pause, and shows that a tone is none.
+    sounds = script("one two 1.5 three four", start=0.5)
+    record(tmp_path, sounds, 5, "scene.mp4")
+    words = [{"w": text, "s": a, "e": b} for text, a, b, _ in sounds]
+    parts, gap = [(0.0, 5.0)], sounds[1][2] + 0.3
+    assert media.still(tmp_path / "scene.mp4", parts, words, gap, 0.8)
+    assert not media.still(tmp_path / "scene.mp4", parts, words, sounds[0][1], 0.8)
+    assert not media.still(tmp_path / "missing.mp4", parts, words, gap, 0.8)
+
+
+def test_end_of_a_passage_stays_before_the_cut():
+    edit = {
+        "duration": 5.0,
+        "words": [],
+        "cuts": [{"start": 1.0, "end": 3.0, "applied": True, "kind": "repeat", "id": "a"}],
+    }  # fmt: skip
+    plan = rework.plan(edit, 0)
+    # The moment of the joint opens the part behind the cut and closes the part before it.
+    assert rework.origin(1.0, plan) == pytest.approx(3.0)
+    assert rework.origin(1.0, plan, end=True) == pytest.approx(1.0)
+    assert rework.origin(0.5, plan, end=True) == pytest.approx(0.5)
+    assert rework.origin(1.5, plan, end=True) == pytest.approx(3.5)
+
+
+def test_older_version_clears_what_it_never_had(tmp_path):
+    (tmp_path / "clip.mp4").write_bytes(b"picture")
+    (tmp_path / "scene.mp4").write_bytes(b"scene")
+    rework.store(tmp_path, {"duration": 1.0, "words": [], "cuts": []})
+    known = hashlib.sha256(b"picture").hexdigest()
+    job = {"base": "clip.mp4", "base_hash": known, "fingerprint": known, "lead": 0.0}
+    row = {"body": history.snapshot(tmp_path, job)}
+    fields = history.restore(tmp_path, row)
+    # Saved before a cut list and a measured notice existed: both go, the rest stays as it was.
+    assert fields["lead"] == 0.0 and "hook" not in fields
+    assert all(fields[name] is None for name in history.RENDERED)
+
+
+def test_final_check_counts_only_the_conversation(tmp_path, monkeypatch):
+    (tmp_path / "captions.ass").write_text("", encoding="utf-8")
+    notice = said("paid promotion", start=0.2)
+    talk = said("one two three", start=3.0)
+    job = {"timeline": talk, "voice_span": [0.1, 1.1], "speech": "subtitles"}
+    monkeypatch.setattr(
+        ocr, "spans", lambda _: [(w["s"], w["e"], w["w"]) for w in talk]
+    )
+    heard = {"words": notice}
+    monkeypatch.setattr(media, "hear_all", lambda path, job: (heard["words"], "test"))
+    # Only the notice was recognised: that proves nothing about the conversation.
+    quality._spoken.clear()
+    assert "open" in quality.speech(tmp_path / "a.mp4", job)
+    # Delivered captions are compared like recognised ones.
+    quality._spoken.clear()
+    heard["words"] = notice + talk
+    assert quality.speech(tmp_path / "b.mp4", job) == {
+        "model": "test",
+        "words": 3,
+        "issues": [],
+    }
+    quality._spoken.clear()
 
 
 @pytest.mark.parametrize(
@@ -931,6 +1002,12 @@ def test_notice_needs_a_real_gap_in_the_sound():
         ("Over 250 euros a week?", "we pay over 250 euros a week for it", []),
         ("Over 250 euros a month?", "we pay over 250 euros a week for it", ["wrong_period"]),
         ("Genug Kunden?", "wir haben genug Kunden", []),
+        # The opposite limit, a dropped reference and features of two different statements.
+        ("Over $10K a month per person?", "We spend under $10,000 a month per person.", ["wrong_limit"]),
+        ("Over $10K a month?", "We spend over $10,000 a month per person.", ["reference"]),
+        ("Over $10K a month per person?", "We spend over ten thousand, over $10,000 a month per person.", []),
+        ("10K pro Monat pro Person", "Das sind 10K pro Monat für die Firma. Und 10K pro Jahr pro Person.", ["mixed"]),
+        ("Over $2K a month?", "We spend over $1,000 a month and under $2,000 a year.", ["wrong_limit", "wrong_period"]),
     ],
 )  # fmt: skip
 def test_opening_needs_amount_limit_period_and_reference(hook, spoken, reasons):
@@ -946,6 +1023,15 @@ def test_local_opening_from_any_amount():
     # No amount with limit and period in the talk: no opening is made up from it.
     assert polish.amount_hook("Nothing to count here.") == ""
     assert polish.amount_hook("We pay 2,500 euros for it.") == ""
+    # Limit, period and reference come from the same amount, and the reference stays.
+    assert (
+        polish.amount_hook("We spend over $10,000 a month per person.")
+        == "Over $10K a month per person?"
+    )
+    assert (
+        polish.amount_hook("We spend over $1,000 a month and under $2,000 a year.")
+        == "Under $2K a year?"
+    )
 
 
 def test_short_reaction_gets_its_own_readable_line():
@@ -988,6 +1074,21 @@ def test_sound_against_captions():
     assert [i["kind"] for i in found] == ["sync"] and found[0][
         "ahead"
     ] == pytest.approx(2.2, abs=0.1)
+    # A figure keeps its decimal point: 1.5 on the sound is not 15 on screen.
+    figure = [
+        {"w": w, "s": 1 + 0.4 * i, "e": 1.36 + 0.4 * i}
+        for i, w in enumerate("we made 1.5 million".split())
+    ]
+    found = hearing.compare(figure, [(1.0, 2.6, "WE MADE 15 MILLION")])
+    assert [i["text"] for i in found] == ["1.5 million"]
+    assert hearing.compare(figure, [(1.0, 2.6, "WE MADE $1.5M")]) == []
+    # A word inside another word shows nothing. Captions read without their spaces still count.
+    denied = said("we are not selling another company")
+    found = hearing.compare(denied, [(1.0, 3.4, "WE ARE SELLING ANOTHER COMPANY")])
+    assert ("uncaptioned", "not") in [(i["kind"], i["text"]) for i in found]
+    assert (
+        hearing.compare(denied, [(1.0, 3.4, "WEARE NOT SELLING ANOTHERCOMPANY")]) == []
+    )
     # Nothing audible, nothing invented: silence gives no finding and no word.
     assert hearing.compare(shown, lines(shown)) == []
     assert by["Wow!"]["w"] not in " ".join(
@@ -1206,3 +1307,56 @@ def test_external_recogniser_and_labels(tmp_path, small, monkeypatch):
     assert len(seen) == 1 and not any(isinstance(x, dict) for x in seen[0])
     # Notes that call a clean passage faulty are reported as a difference, not adopted.
     assert rows["amount"]["agreement"] in ("nicht entschieden", "Fehler nicht erkannt")
+    # A noted fault that the run could not decide is no successful counter-check.
+    assert code == 1, body["summary"]
+    assert body["summary"]["test_result"].startswith(
+        "Angemerkter Fehler nicht nachgewiesen"
+    ) or body["summary"]["test_result"].startswith("Prüfung weicht")
+
+
+def test_acceptance_rules_on_measured_values(tmp_path, monkeypatch):
+    video = {"width": 1080, "height": 1920, "fps": 30.0, "duration": 40.0, "audio": True}  # fmt: skip
+    opening = {"text": "Over $4M a month?", "first": 0.0, "last": 2.0, "box": [300, 400, 780, 480]}  # fmt: skip
+    label = {"text": "Paid promotion", "share": 1.0, "first": 0.0, "last": 39.0, "box": [40, 60, 400, 100]}  # fmt: skip
+    talk = said("we spend over four million a month on models")
+    data = {
+        "video": video,
+        "decodable": True,
+        "speech": {"words": talk, "problem": "", "model": "test"},
+        "sound": {"heard": [], "cut_in": None, "cut_out": False},
+        "text": {"step": 0.1, "static": [label], "passing": [opening], "captions": []},
+    }
+    profile = {"min_seconds": 30, "max_seconds": 60, "hook_seconds": 2}
+    case = acceptance.Case(tmp_path / "x.mp4", data, profile, None)
+    rule = {"kind": "hook", "amount": 4000000, "limit": True, "period": "month"}
+    assert acceptance.hook(case, rule)[0] == acceptance.PASSED
+    # Readable, but not a word was recognised: the sound proves nothing, so nothing is confirmed.
+    deaf = dict(data, speech={"words": [], "problem": "kein Modell", "model": ""})
+    result = acceptance.hook(acceptance.Case(case.path, deaf, profile, None), rule)
+    assert result[0] == acceptance.BLOCKED and "lesbar" in result[1]
+    # A file without a picture track fails on its format instead of stopping the run.
+    blind = dict(data, video=dict(video, width=None, height=None, fps=None))
+    result = acceptance.file_format(
+        acceptance.Case(case.path, blind, profile, None), {}
+    )
+    assert result[0] == acceptance.FAILED and "keine Bildspur" in result[1]
+    # A label that only appears after four seconds is not there all the time.
+    rule = {"kind": "overlays", "label": "paid promotion"}
+    assert acceptance.overlays(case, rule)[0] == acceptance.PASSED
+    late = dict(data, text=dict(data["text"], static=[dict(label, first=4.0)]))
+    result = acceptance.overlays(acceptance.Case(case.path, late, profile, None), rule)
+    assert result[0] == acceptance.FAILED and "nur von 4.0" in result[1]
+    # In a new export only checks of the opening keep their time. What is said is found again.
+    found = []
+    monkeypatch.setattr(
+        acceptance,
+        "locate",
+        lambda old, new, window: found.append(window) or (3.2, 4.5),
+    )
+    check = {"id": "amount", "reference_window_ms": [0, 2000]}
+    row = acceptance.judge(
+        case, check, [{"kind": "said_once", "phrase": "over 4 million"}], data, True
+    )
+    assert found == [[0.0, 2.0]] and row["new_ms"] == [3200, 4500]
+    row = acceptance.judge(case, check, [{"kind": "clean_start"}], data, True)
+    assert row["new_ms"] == [0, 2000] and len(found) == 1

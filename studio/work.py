@@ -447,7 +447,7 @@ class Work:
         scene = self.folder(job) / edit.get("scene_file", "scene.mp4")
         plan = rework.plan(edit, job.get("lead", 0))
         a = rework.origin(item["t"], plan)
-        b = rework.origin(item.get("until", item["t"] + 0.5), plan)
+        b = rework.origin(item.get("until", item["t"] + 0.5), plan, end=True)
         start, end = max(0.0, a - 0.4), min(edit["duration"], b + 0.4)
         self.progress("Stelle erneut anhören")
         with self.step(job, "listen"):

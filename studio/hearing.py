@@ -7,6 +7,7 @@ recognised in short, bounded windows. Nothing is derived from a file name or a f
 second.
 """
 
+import re
 import subprocess
 from difflib import SequenceMatcher
 
@@ -216,7 +217,13 @@ def windows(spans, duration, longest=8.0):
 
 
 def _pieces(text):
-    return [t for t in (rework.plain(p) for p in text.replace("-", " ").split()) if t]
+    """Bare words. A point or comma inside a figure stays: 1.5 is not 15."""
+    kept = re.sub(r"(?<=\d)[.,](?=\d)", lambda m: "_p_" if m[0] == "." else "_c_", text)
+    return [
+        t.replace("_p_", ".").replace("_c_", ",")
+        for t in (rework.plain(p) for p in kept.replace("-", " ").split())
+        if t
+    ]
 
 
 def _collapse(flat):
@@ -263,6 +270,45 @@ def tokens(words):
     ]
 
 
+def silent(db, level, moments, depth=14.0):
+    """No sound near the level of the talking at any of these moments."""
+    if not len(db):
+        return False
+    return all(db[min(len(db) - 1, int(t / STEP))] < level - depth for t in moments)
+
+
+# Small words a recogniser drops although they are said and stand in the caption.
+LOST = {
+    "so",
+    "and",
+    "but",
+    "well",
+    "oh",
+    "yeah",
+    "okay",
+    "ok",
+    "und",
+    "also",
+    "aber",
+    "ja",
+}
+
+
+def _joined(word, token, pieces):
+    """Whether `word` is `token` written together with other words of `pieces`."""
+
+    def walk(rest, used):
+        if not rest:
+            return used
+        return any(
+            rest.startswith(p) and walk(rest[len(p) :], used or p == token)
+            for p in pieces | {token}
+            if p
+        )
+
+    return len(word) <= 40 and walk(word, False)
+
+
 def alike(a, b):
     if a == b:
         return True
@@ -299,20 +345,29 @@ def compare(spoken, lines, words=None, ignore=()):
     shown = [(a, b, canon(text)) for a, b, text in lines]
     issues = []
 
-    def visible(tok, pad=0.7):
+    def visible(k, pad=0.7):
+        tok = said[k]
         # An amount may run over two caption lines, so the lines of that moment count together.
         near = " ".join(
             text for a, b, text in lines if a - pad < tok["e"] and tok["s"] < b + pad
         )
         if any(alike(tok["t"], x) for x in canon(near)):
             return True
-        # Text read back from a picture often comes without its spaces.
-        return not tok["t"][0].isdigit() and tok["t"] in ocr.fold(near)
+        # Text read back from a picture often comes without its spaces. Such a word
+        # counts if it is this token written together with its spoken neighbours or
+        # a filler: „not“ inside „another“ shows nothing.
+        if tok["t"][0].isdigit():
+            return False
+        around = {t["t"] for t in said[max(0, k - 4) : k + 5]}
+        return any(
+            word not in around and _joined(word, tok["t"], around | LOST)
+            for word in {ocr.fold(x) for x in near.split()}
+        )
 
     missing = [
         k
         for k, tok in enumerate(said)
-        if tok["t"] not in HESITATIONS and not visible(tok)
+        if tok["t"] not in HESITATIONS and not visible(k)
     ]
     runs = []
     for k in missing:

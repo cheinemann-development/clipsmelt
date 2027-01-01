@@ -135,11 +135,14 @@ def moved(t, parts):
     return sum(min(max(t - a, 0.0), b - a) for a, b in parts)
 
 
-def unmoved(t, parts):
-    """Inverse of `moved`: position in the uncut scene for a position in the clip."""
+def unmoved(t, parts, end=False):
+    """Inverse of `moved`: position in the uncut scene for a position in the clip.
+
+    The picture at a joint is the first one of the part that follows. The end of a
+    passage at a joint is the last moment of the part before it.
+    """
     for a, b in parts:
-        # The picture at a joint is the first one of the part that follows.
-        if t < b - a - 1e-9:
+        if t < b - a - 1e-9 or (end and t <= b - a + 1e-9):
             return a + max(0.0, t)
         t -= b - a
     return parts[-1][1] if parts else 0.0
@@ -228,9 +231,9 @@ def place(t, plan):
     return moved(t, parts_of(plan)) + plan["lead"] / plan["fps"]
 
 
-def origin(t, plan):
-    """Time in the finished clip back to the scene."""
-    return unmoved(t - plan["lead"] / plan["fps"], parts_of(plan))
+def origin(t, plan, end=False):
+    """Time in the finished clip back to the scene. `end`: `t` closes a passage."""
+    return unmoved(t - plan["lead"] / plan["fps"], parts_of(plan), end)
 
 
 # --- suggestions --------------------------------------------------------------

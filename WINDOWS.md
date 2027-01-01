@@ -23,11 +23,11 @@ Die lokale Oberfläche erstellt aus einer freigegebenen Quelle eine Vorschau. Di
 - **Wörterbuch.** Marken, Personen und Produkte im Kampagnenprofil eintragen. Eindeutige Abweichungen korrigiert das Studio vor dem Export. Spätere Abweichungen sperren den Upload und lassen sich im ganzen Stapel übernehmen.
 - **Schnitt.** Eindeutige Fehlstarts und ein Wortrest vor dem ersten Satz sind bereits entfernt. Wiederholte Beträge, Wiederholungen über einen Sprecherwechsel, Pausen und unsichere Stellen erscheinen als Vorschlag mit Vergleichsfassung. Selbstkorrekturen, Rückfragen und bewusste Wiederholungen bleiben erhalten. Bild, Ton, Untertitel, Bildausschnitt und Ansage folgen derselben Schnittliste in ganzen Einzelbildern.
 - **Zweite Erkennung.** Hörbare Stellen ohne Untertitel und Wörter, die über eine Stille gedehnt sind, erkennt das Studio einzeln noch einmal. So tauchen ein doppelter Anlauf oder ein kurzes „Wow!“ auf, die ein Durchlauf über den ganzen Clip verschluckt. Ergänzte Wörter stehen als Hinweis in der Liste. Ist nichts zu hören oder erkennt das Modell nichts, wird kein Wort erfunden. Die Stelle bleibt zum Anhören offen.
-- **Ton gegen Untertitel.** Nach jedem Rendern erkennt das Studio den fertigen Ton abschnittsweise und vergleicht ihn mit den Untertiteln im Bild. Ein zweimal hörbarer Anlauf, Gesprochenes ohne Untertitel und ein Betrag, der vor dem Ton im Bild steht, erscheinen mit Zeitmarke. Ohne lokales Sprachmodell bleibt der Punkt offen und der Regelbetrieb hält an.
+- **Ton gegen Untertitel.** Nach jedem Rendern erkennt das Studio den fertigen Ton abschnittsweise und vergleicht ihn mit den Untertiteln im Bild. Ein zweimal hörbarer Anlauf, Gesprochenes ohne Untertitel und ein Betrag, der vor dem Ton im Bild steht, erscheinen mit Zeitmarke. Ohne lokales Sprachmodell bleibt der Punkt offen und der Regelbetrieb hält an. Das gilt auch für selbst gelieferte Untertitel aus SRT oder VTT. Songs im Profil Rap sind ausgenommen.
 - **Bildausschnitt.** Für jede Szene Totale oder Nahaufnahme festlegen. Die Vorgabe hat Vorrang vor dem Sprecherzoom.
 - **Texterkennung.** Das Studio liest jeden eingebrannten Untertitel und den Einstieg aus der fertigen MP4 zurück. Schlecht lesbare Stellen werden gemeldet. Die Erkennung läuft lokal.
-- **Werbehinweis.** Eine Pause zählt nur, wenn sie im geschnittenen Ton zu hören ist. Eine Lücke im Transkript reicht nicht. Ohne Pause hält das Studio das erste Bild kurz an, damit das Gespräch erst nach der Ansage beginnt. Reicht die erlaubte Länge auch dafür nicht, zeigt der Prüfbereich die Überlagerung mit genauer Zeit und der Regelbetrieb gibt den Clip nicht frei. Die Lage der Ansage wird im fertigen Ton nachgemessen.
-- **Einstieg.** Nennt ein vorgeschlagener Einstieg einen Betrag ohne die gesprochene Einschränkung, mit falschem Zeitraum oder falschem Bezug, bleibt der belegte lokale Einstieg. Der verworfene Vorschlag steht als Hinweis in der Liste. Ein von Hand gesetzter Einstieg bleibt immer stehen, ein Widerspruch zum Ton wird angezeigt.
+- **Werbehinweis.** Eine Pause zählt nur, wenn sie im geschnittenen Ton zu hören ist. Eine Lücke im Transkript reicht nicht. Wurde in der Szene keine Stimme erkannt, entscheidet der gemessene Pegel. Ohne Pause hält das Studio das erste Bild kurz an, damit das Gespräch erst nach der Ansage beginnt. Reicht die erlaubte Länge auch dafür nicht, zeigt der Prüfbereich die Überlagerung mit genauer Zeit und der Regelbetrieb gibt den Clip nicht frei. Die Lage der Ansage wird im fertigen Ton nachgemessen.
+- **Einstieg.** Nennt ein vorgeschlagener Einstieg einen Betrag ohne die gesprochene Einschränkung, mit gegenteiliger Einschränkung, mit falschem Zeitraum oder mit falschem oder fehlendem Bezug, bleibt der belegte lokale Einstieg. Einschränkung, Zeitraum und Bezug müssen zur selben Nennung des Betrags gehören. Der verworfene Vorschlag steht als Hinweis in der Liste. Ein von Hand gesetzter Einstieg bleibt immer stehen, ein Widerspruch zum Ton wird angezeigt.
 
 ## Freigeben, planen und pausieren
 
@@ -309,7 +309,7 @@ python -m studio.acceptance --reference "$REF" --manifest "$CASES" --report "$OU
 python -m studio.acceptance --reference "$REF" --candidate "$NEW" --manifest "$CASES" --report "$OUT/vergleich.json"
 ```
 
-Pfade mit Leerzeichen in Anführungszeichen setzen. Das Laufwerk ist beliebig. `--model` wählt Größe oder Ordner des lokalen Whisper-Modells. `--recognizer "PROGRAMM {media} {out} {start} {end}"` nimmt stattdessen ein anderes lokales Erkennungsprogramm, das eine JSON-Datei mit `words` (`w`, `s`, `e`) schreibt. `--logo` vergleicht das Logo im Bild mit der freigegebenen PNG. Ohne die Angabe bleibt dessen Herkunft offen.
+Pfade mit Leerzeichen in Anführungszeichen setzen. Das Laufwerk ist beliebig. `--model` wählt Größe oder Ordner des lokalen Whisper-Modells. `--recognizer "PROGRAMM {media} {out} {start} {end}"` nimmt stattdessen ein anderes lokales Erkennungsprogramm, das eine JSON-Datei mit `words` (`w`, `s`, `e`) schreibt. `--logo` vergleicht das Logo im Bild mit der freigegebenen PNG. Die Original-PNG genügt, der Lauf bereitet sie wie das Studio auf. Ohne die Angabe bleibt dessen Herkunft offen.
 
 Jede Zeile des Berichts nennt Prüfung, alte und neue Zeit, Beobachtung, Verfahren, Messwerte, Sollzustand und eines von vier Ergebnissen.
 
@@ -325,7 +325,7 @@ Der Lauf trennt zwei Aussagen. **Prüfergebnis** sagt, ob die Prüfung funktioni
 | Rückgabewert | Bedeutung |
 |---|---|
 | 0 | Referenz: Fehler wie erwartet erkannt. Neuer Export: alles gemessen und ohne Befund |
-| 1 | Neuer Export mit Fehlern, oder die Prüfung weicht von den Anmerkungen des Katalogs ab |
+| 1 | Neuer Export mit Fehlern. Referenz: Die Prüfung weicht von den Anmerkungen des Katalogs ab oder konnte einen angemerkten Fehler nicht nachweisen |
 | 2 | Datei fehlt, falsche Referenz oder blockiert |
 | 3 | Neuer Export ohne Fehler, aber mit Punkten für die Hör- und Sichtprüfung |
 
