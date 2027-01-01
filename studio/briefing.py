@@ -4,6 +4,7 @@ import hashlib
 import html
 import re
 import struct
+import time
 import uuid
 from typing import Annotated, Literal
 
@@ -29,6 +30,14 @@ Tag = Annotated[str, StringConstraints(pattern=r"^[@#][\w.-]{1,60}$")]
 
 Term = Annotated[str, StringConstraints(pattern=r"^[^\s{}<>\\][^{}<>\\\n]{1,39}$")]
 Country = Annotated[str, StringConstraints(pattern=r"^[A-Z]{2}$")]
+
+
+Alias = Annotated[
+    str, StringConstraints(pattern=r"^[^={}<>\\\n]{2,40}=[^={}<>\\\n]{2,40}$")
+]
+Link = Annotated[
+    str, StringConstraints(max_length=400, pattern=r"^(?:|https://[^\s<>\"']+)$")
+]
 
 
 class Rules(BaseModel):
@@ -57,6 +66,27 @@ class Rules(BaseModel):
     )
     external_approval: bool = False
     deadline: str = Field(default="", pattern=r"^(?:|20\d\d-\d\d-\d\d)$")
+    persons: list[Term] = Field(default_factory=list, max_length=40)
+    # „wrong=right“, confirmed by a person for this campaign only.
+    aliases: list[Alias] = Field(default_factory=list, max_length=60)
+    banned: list[Term] = Field(default_factory=list, max_length=60)
+    # A reference helps with orientation. Only the source is material that may be cut.
+    reference_url: Link = ""
+    source_url: Link = ""
+    cut_notes: str = Field(default="", max_length=900)
+    local_only: bool = False
+
+
+class Quote(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    field: str = Field(max_length=40)
+    quote: str = Field(max_length=300)
+
+
+class Extract(Rules):
+    """Shape of a structured cloud answer. Quotes are checked against the text afterwards."""
+
+    evidence: list[Quote] = Field(max_length=40)
 
 
 class Cut(BaseModel):
@@ -91,6 +121,7 @@ def higgsfield(campaign):
 def manual(job, active):
     return bool(
         higgsfield(job["campaign"])
+        or job["campaign"].get("manual")
         or job.get("rules", {}).get("manual")
         or (active and active["rules"]["manual"])
     )
@@ -141,6 +172,9 @@ days Mindestdauer online. content und approval kurz auf Deutsch mit inhaltlichen
 Kontrollpflichten und Einreichungsablauf. terms sind Marken-, Personen- und Produktnamen in exakter Schreibweise.
 countries sind ISO-Ländercodes wie US, GB, CA, AU und share deren verlangter Mindestanteil in Prozent.
 likes ist wahr, wenn Likes sichtbar bleiben müssen. platforms nennt alle verlangten Plattformen.
+persons sind namentlich genannte Personen. banned sind ausdrücklich verbotene Wörter oder Namen. aliases nennt nur im Briefing
+genannte falsche Schreibweisen als "falsch=richtig". cut_notes sind Anweisungen zum Schnitt. reference_url ist ein Link nur zur
+Orientierung, source_url der Link zur freigegebenen Originalquelle. local_only ist wahr, wenn Cloud- oder KI-Dienste untersagt sind.
 external_approval ist wahr, wenn vor dem Posten eine Freigabe des Veranstalters nötig ist. deadline als JJJJ-MM-TT oder leer.
 evidence ordnet jedem belegten Feld ein kurzes wörtliches Zitat aus dem Briefing zu, für low/high unter dem Namen length. Unbekannte Zahlen 0 außer low/high (dann 3/180).
 Keine Zeitstempel erzeugen. Sprache nur de/en/auto. Keine weiteren Felder."""
@@ -188,11 +222,14 @@ def extract(text, model, progress):
         limit=2400,
         read_timeout=600,
         progress=progress,
+        schema=Extract,
     )
     if progress:
         progress("Regeln prüfen")
     answer = editorial.parse_object(raw)
     hints = answer.pop("evidence", None)
+    if isinstance(hints, list):
+        hints = {h["field"]: h["quote"] for h in hints}
     rules = Rules.model_validate(answer)
     if rules.low > rules.high:
         raise ValueError
@@ -250,7 +287,10 @@ def proposal(campaign, raw, model, *, use_ai=True, progress=None, active=None):
         if not rules.approval.strip():
             rules.approval = "Likes sichtbar lassen. Instagram und Whop klären. Nach Erreichen der Mindestvergütung Demografie nachreichen und Freigabeticket eröffnen."
     values = rules.model_dump()
+    found = evidence.contradictions(text, values) + overlaps(cuts, text)
     return {
+        "imported": values,
+        "read_at": time.time(),
         "campaign": campaign["id"],
         "id": uuid.uuid4().hex,
         "model": used,
@@ -258,7 +298,8 @@ def proposal(campaign, raw, model, *, use_ai=True, progress=None, active=None):
         "rules": values,
         "text": text[:70000],
         "evidence": evidence.locate(text, values, hints),
-        "conflicts": evidence.conflicts(text, values),
+        "conflicts": [c["text"] for c in found],
+        "conflict_sources": {c["text"]: c["sources"] for c in found},
         "checked": [],
         "changes": evidence.changes(
             current(active["rules"]), values, active.get("text", ""), text
@@ -270,6 +311,32 @@ def proposal(campaign, raw, model, *, use_ai=True, progress=None, active=None):
         "is_20vc": is_20vc,
         "filename_hash": hashlib.sha256(raw).hexdigest(),
     }
+
+
+def overlaps(cuts, text):
+    """Two suggested windows that share material cannot both be cut."""
+    rows = []
+    for cut in cuts:
+        try:
+            rows.append((seconds(cut["start"]), seconds(cut["end"]), cut))
+        except Problem:
+            continue
+    found = []
+    for i, (a, b, one) in enumerate(rows):
+        for c, d, two in rows[i + 1 :]:
+            if a < d and c < b and len(found) < 8:
+                names = [f"{x['start']}–{x['end']}" for x in (one, two)]
+                found.append(
+                    {
+                        "text": f"Zeitfenster {names[0]} und {names[1]} überschneiden sich. Nur eines davon verwenden.",
+                        "sources": [
+                            q
+                            for n in (one, two)
+                            if (q := evidence.quote(text, re.escape(n["start"])))
+                        ],
+                    }
+                )
+    return found
 
 
 def parse_edit(campaign, data, is_20vc=False):
@@ -414,12 +481,17 @@ def confirm(root, campaign, original, data, raw):
     values = edit.model_dump()
     values["checked"] = [f for f in edit.checked if f in evidence.FIELDS]
     kept = {k: v for k, v in original.items() if k != "changes"}
+    found = evidence.contradictions(original.get("text", ""), values["rules"])
+    chosen = [r for r in values["ranges"] if r["selected"]]
+    found += overlaps(chosen or values["ranges"], original.get("text", ""))
     return kept | dict(
         values,
         logo=logo,
         id=uuid.uuid4().hex,
         warning="",
-        conflicts=evidence.conflicts(original.get("text", ""), values["rules"]),
+        conflicts=[c["text"] for c in found],
+        conflict_sources={c["text"]: c["sources"] for c in found},
+        confirmed_at=time.time(),
         # The provider can change the campaign text without a new import.
         campaign_hash=campaign_hash(campaign),
         version=original.get("version")
@@ -473,6 +545,7 @@ def attach(job, active, revision, selection, confirmed):
         logo=active["logo"] if r["watermark"] else "",
         source_confirmed=confirmed,
         is_20vc=active.get("is_20vc", False),
+        local_only=r["local_only"] or job.get("local_only", False),
     )
 
 
@@ -488,7 +561,7 @@ def issues(job, active, title, description, probe=None):
         or current(active["rules"]) != current(r)
     ):
         return [
-            "Kampagnenprofil fehlt oder hat sich geändert. Briefing prüfen und neu schneiden."
+            "Kampagnenprofil fehlt oder hat sich geändert. Briefing prüfen und gegen das neue Profil prüfen."
         ]
     r = current(r)
     errors = list((job.get("audit") or {}).get("errors", []))

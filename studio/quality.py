@@ -10,7 +10,7 @@ import numpy as np
 
 from clipagent.media import ffmpeg as ff
 
-from . import briefing, ocr, polish
+from . import briefing, ocr, polish, rework
 from .accounts import Problem
 
 
@@ -54,6 +54,102 @@ def voice_present(audio, voice):
     # Match the waveform even if AAC encoding added a small delay.
     match = cv2.matchTemplate(audio[None, :], reference[None, :], cv2.TM_CCORR_NORMED)
     return float(match.max()) > 0.35
+
+
+def notice_level(audio, voice, offset):
+    """Is the spoken notice clearly above the conversation at its place? None without a reference."""
+    reference = sound(voice, 10)
+    start = max(0, round(offset * 8000) - 800)
+    part = audio[start : start + len(reference) + 1600]
+    if not audible(reference) or len(part) < len(reference):
+        return None
+    match = cv2.matchTemplate(part[None, :], reference[None, :], cv2.TM_CCORR_NORMED)
+    at = int(match.argmax())
+    window = part[at : at + len(reference)]
+    gain = float(window @ reference) / float(reference @ reference)
+    said, rest = gain * reference, window - gain * reference
+    return 10 * np.log10((np.mean(said**2) + 1e-12) / (np.mean(rest**2) + 1e-12))
+
+
+def intact(path):
+    """Decode every picture and every sound once. A cut off or damaged file fails here."""
+    done = subprocess.run(
+        [
+            ff._bin("ffmpeg"),
+            "-nostdin",
+            "-v",
+            "error",
+            "-xerror",
+            "-i",
+            str(path),
+            "-map",
+            "0",
+            "-f",
+            "null",
+            "-",
+        ],
+        capture_output=True,
+        timeout=600,
+    )
+    return done.returncode == 0 and not done.stderr.strip()
+
+
+def streams(info):
+    """Start and length of both tracks, for the synchronicity check."""
+    found = {}
+    for entry in info.raw["streams"]:
+        kind = entry.get("codec_type")
+        if kind in ("video", "audio") and kind not in found:
+            found[kind] = (
+                float(entry.get("start_time") or 0),
+                float(entry.get("duration") or info.duration),
+            )
+    return found
+
+
+def empty_zooms(path, segments, rate=5):
+    """Look at every zoom several times per second. Short misses count as well."""
+    root = Path(cv2.data.haarcascades)
+    detectors = [
+        cv2.CascadeClassifier(str(root / f"haarcascade_{k}.xml"))
+        for k in ("frontalface_default", "profileface")
+    ]
+    video, found = cv2.VideoCapture(str(path)), []
+    try:
+        fps = video.get(cv2.CAP_PROP_FPS) or 30
+        for a, b in segments:
+            seen, missed = 0, []
+            count = max(2, round((b - a) * rate))
+            for i in range(count):
+                t = a + (b - a) * (i + 0.5) / count
+                video.set(cv2.CAP_PROP_POS_FRAMES, round(t * fps))
+                ok, frame = video.read()
+                if not ok:
+                    continue
+                gray = cv2.cvtColor(cv2.resize(frame, (360, 640)), cv2.COLOR_BGR2GRAY)
+                hit = any(
+                    len(d.detectMultiScale(image, 1.12, 4, minSize=(30, 30)))
+                    for d, image in (
+                        (detectors[0], gray),
+                        (detectors[1], gray),
+                        (detectors[1], cv2.flip(gray, 1)),
+                    )
+                )
+                seen += hit
+                if not hit:
+                    missed.append(t)
+            if missed and seen < 0.6 * count:
+                found.append(
+                    {
+                        "start": round(a, 2),
+                        "end": round(b, 2),
+                        "seen": seen,
+                        "samples": count,
+                    }
+                )
+    finally:
+        video.release()
+    return found
 
 
 def logo_present(frame, logo, position):
@@ -179,6 +275,20 @@ def inspect(path, job, logo_path=None):
     ):
         return {"checks": [], "errors": ["Format, Länge oder Tonspur fehlerhaft."]}
     checks.append("1080 × 1920 · Tonspur")
+    if not intact(path):
+        return {
+            "checks": checks,
+            "errors": [
+                "Die Videodatei ist beschädigt oder unvollständig. Bitte neu rendern."
+            ],
+        }
+    checks.append("Datei vollständig dekodiert")
+    tracks = streams(info)
+    record(
+        abs(tracks["video"][0] - tracks["audio"][0]) <= 0.1,
+        "Bild und Ton beginnen gemeinsam",
+        "Bild und Ton beginnen nicht gleichzeitig.",
+    )
     audio = sound(path, info.duration)
     record(
         len(audio) >= (info.duration - 0.25) * 8000 and audible(audio),
@@ -193,6 +303,12 @@ def inspect(path, job, logo_path=None):
             "Werbespur im Mix",
             "Werbespur im Mix nicht nachweisbar.",
         )
+    notice = None
+    if job.get("voice_mixed") and not job.get("lead"):
+        level = notice_level(
+            audio, path.parent / "voice.wav", job.get("voice_offset", 0)
+        )
+        notice = "weak" if level is None or level < 3 else "clear"
     if (
         job.get("auto_voice")
         and not job.get("voice_mixed")
@@ -269,7 +385,43 @@ def inspect(path, job, logo_path=None):
     reading = ocr.read(path, job, info.fps, cap_area, hook_area)
     if reading and not reading["unreadable"]:
         checks.append(f"Text gelesen · {reading['count']} Stellen")
-    return {"checks": checks, "errors": errors, "reading": reading}
+    zooms = []
+    if job.get("speaker_zoom") and not job.get("demo"):
+        zooms = empty_zooms(path, zoomed(job))
+    if zoomed(job) and not zooms:
+        checks.append("Nahaufnahmen zeigen ein Gesicht")
+    points = [0.0, *samples, info.duration]
+    return {
+        "checks": checks,
+        "errors": errors,
+        "reading": reading,
+        "notice": notice,
+        "zooms": zooms,
+        # Single pictures, not a proof for the time in between.
+        "coverage": {
+            "pictures": [round(t, 2) for t in samples],
+            "texts": (reading or {}).get("count", 0),
+            "longest_gap": round(
+                max(b - a for a, b in zip(points, points[1:], strict=False)), 2
+            ),
+        },
+    }
+
+
+def zoomed(job):
+    """Close-ups of the finished file, chosen automatically or by hand."""
+    if not job.get("landscape") or not job.get("scene"):
+        return []
+    removed = [
+        (c["start"], c["end"]) for c in job.get("suggestions") or [] if c.get("applied")
+    ]
+    parts = rework.keep(job["scene"], removed)
+    merged = rework.merge_framing(
+        [tuple(s) for s in job.get("framed") or []], job.get("shots") or []
+    )
+    return [
+        (a, b) for a, b, _ in rework.move_segments(merged, parts, job.get("lead", 0))
+    ]
 
 
 def audit(path, job, root):

@@ -268,9 +268,9 @@ def test_public_metrics_only_for_selected_channel(tmp_path, monkeypatch):
     studio = Studio(tmp_path)
     base = {"requested": "public", "owner": "A", "title": "Test", "sent": 0}
     jobs = [
-        dict(base, video="one"),
-        dict(base, video="two", requested="private"),
-        dict(base, owner="B", video="three"),
+        dict(base, id="1", video="one"),
+        dict(base, id="2", video="two", requested="private"),
+        dict(base, id="3", owner="B", video="three"),
     ]
     studio.save(studio.data, channel={"id": "A"}, jobs=jobs)
     monkeypatch.setattr(accounts, "youtube", Mock(return_value="local"))

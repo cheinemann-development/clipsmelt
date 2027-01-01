@@ -31,7 +31,28 @@ class Refused(Problem):
         self.code = code
 
 
+class Dpapi:
+    """Windows account protection. Another system needs its own implementation of these two calls."""
+
+    def module(self):
+        try:
+            import win32crypt
+        except ImportError:
+            raise Problem(
+                "Der geschützte Speicher ist nur unter Windows verfügbar. Nichts gespeichert."
+            ) from None
+        return win32crypt
+
+    def protect(self, raw):
+        return self.module().CryptProtectData(raw, "ClipSmelt", None, None, None, 1)
+
+    def reveal(self, raw):
+        return self.module().CryptUnprotectData(raw, None, None, None, 1)[1]
+
+
 class Vault:
+    cipher = Dpapi()
+
     def __init__(self, root):
         self.root = root
 
@@ -39,23 +60,17 @@ class Vault:
         path = self.root / (key + ".dpapi")
         if not path.exists():
             return None
-        import win32crypt
-
-        return json.loads(
-            win32crypt.CryptUnprotectData(path.read_bytes(), None, None, None, 1)[1]
-        )
+        return json.loads(self.cipher.reveal(path.read_bytes()))
 
     def write(self, key, data):
-        import win32crypt
-
         path = self.root / (key + ".dpapi")
         temp = path.with_suffix(".tmp")
-        temp.write_bytes(
-            win32crypt.CryptProtectData(
-                json.dumps(data).encode(), "ClipSmelt", None, None, None, 1
-            )
-        )
+        temp.write_bytes(self.cipher.protect(json.dumps(data).encode()))
         temp.replace(path)
+
+    def delete(self, key):
+        """Removes one entry. Other accounts keep their own files."""
+        (self.root / (key + ".dpapi")).unlink(missing_ok=True)
 
     async def get_tokens(self):
         data = self.read("creator")
@@ -247,6 +262,10 @@ async def campaigns(session):
                     "rate": yt.get("rate"),
                     "kind": item["type"],
                     "minimum": yt.get("min_views"),
+                    # The list mixes joined and invited campaigns and does not tell them apart.
+                    "membership": "listed",
+                    "visibility": item.get("visibility"),
+                    "access": item.get("access"),
                     **terms_of(yt),
                 }
             )

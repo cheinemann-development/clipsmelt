@@ -532,6 +532,12 @@ def prepare(folder, job, progress, *, report=None, source_hash=None):
     )
     transcript["skipped"] = skipped
     if limit > 1:
+        if job.get("use_ai") and not job["demo"]:
+            # A wider choice for a model. Without one the local selection below stays.
+            transcript["pool"] = moments(
+                transcript["words"], ff.audio_energy_per_second(source), info.duration, job["low"], high,
+                job["exclude"], min(20, limit * 2),
+            )  # fmt: skip
         return info, transcript, candidates, "Lokale Stapelauswahl"
     winner, ranker = candidates[0], "Lokale Bewertung"
     endpoint = os.getenv("STUDIO_AI", "").rstrip("/")
@@ -552,9 +558,57 @@ def prepare(folder, job, progress, *, report=None, source_hash=None):
     return info, transcript, [winner], ranker
 
 
-def extract(source, folder, start, end):
+def sound_clip(source, start, end):
+    """Small mono track of one range for a second recognition."""
+    return subprocess.run(
+        [
+            ff._bin("ffmpeg"),
+            "-nostdin",
+            "-v",
+            "error",
+            "-ss",
+            f"{start:.3f}",
+            "-t",
+            f"{end - start:.3f}",
+            "-i",
+            str(source),
+            "-vn",
+            "-ac",
+            "1",
+            "-ar",
+            "16000",
+            "-c:a",
+            "aac",
+            "-b:a",
+            "48k",
+            "-f",
+            "mp4",
+            "-movflags",
+            "frag_keyframe+empty_moov",
+            "-",
+        ],  # fmt: skip
+        check=True,
+        capture_output=True,
+        timeout=600,
+    ).stdout
+
+
+def hear(scene, start, end, job):
+    """Local recognition of a short range. Word times are measured, not guessed."""
+    result = transcribe.transcribe(
+        scene, model_size=job.get("whisper"), language=job.get("language") or None, vad=False, focus_mix=False,
+        allow_fallback=True, log=lambda _: None, window=(start, end), models={},
+    )  # fmt: skip
+    words = [
+        dict(w, s=round(start + w["s"], 3), e=round(start + w["e"], 3))
+        for w in repair_timing(result["words"], end - start)
+    ]
+    return words, result["model"]
+
+
+def extract(source, folder, start, end, name="scene.mp4"):
     """A short, clean working copy. All later corrections start from this file."""
-    scene = folder / "scene.mp4"
+    scene = folder / name
     ff.ffmpeg(
         "-ss", f"{start:.3f}", "-t", f"{end - start:.3f}", "-i", str(source.resolve()),
         "-map", "0:v:0", "-map", "0:a:0", "-c:v", "libx264", "-preset", "veryfast",
@@ -626,7 +680,7 @@ def framing(scene, job, edit, info):
 
 def compose(folder, job, edit, logo=None):
     """Render scene.mp4 and the edit decisions into folder/work. Nothing else is touched."""
-    scene = folder / "scene.mp4"
+    scene = folder / edit.get("scene_file", "scene.mp4")
     work = folder / "work"
     shutil.rmtree(work, ignore_errors=True)
     work.mkdir()
@@ -740,17 +794,29 @@ def compose(folder, job, edit, logo=None):
     return {
         "duration": round(result.duration, 2),
         "text": " ".join(w["w"] for w in words),
-        "timeline": [{"w": w["w"], "s": w["s"], "e": w["e"]} for w in words],
+        "timeline": [
+            {k: w[k] for k in ("w", "s", "e", "intended") if k in w} for w in words
+        ],
         "rendered_logo": job.get("logo", "") if logo else "",
         "audit_required": True,
         "framing": rf.reason if job.get("speaker_zoom") or edit.get("shots") else "",
         "landscape": info.width > info.height,
         "layout": place,
+        "logo_box": logo_box(logo, position),
         "lead": lead,
         "voice_offset": offset,
         "voice_mixed": bool(spoken),
         "voice_covers": covers,
     }
+
+
+def logo_box(logo, top):
+    """Rectangle of the rendered logo. It keeps its size from the confirmed profile."""
+    image = layout.cv2.imread(str(logo), layout.cv2.IMREAD_UNCHANGED) if logo else None
+    if image is None:
+        return None
+    h, w = image.shape[:2]
+    return [(1080 - w) // 2, top, w, h]
 
 
 def commit(folder, name="clip.mp4"):
@@ -762,10 +828,10 @@ def commit(folder, name="clip.mp4"):
     return name
 
 
-def begin(source_folder, folder, job, clip):
+def begin(source_folder, folder, job, clip, scene="scene.mp4"):
     """Create scene and edit decisions for a new clip."""
-    start, end = clip["start"], clip["end"]
-    scene = extract(source_folder / "source.mp4", folder, start, end)
+    start, end, name = clip["start"], clip["end"], scene
+    scene = extract(source_folder / "source.mp4", folder, start, end, name)
     duration = min(end - start, ff.probe(scene).duration)
     words = []
     for w in clip["words"]:
@@ -784,11 +850,19 @@ def begin(source_folder, folder, job, clip):
         "cuts": []
         if job["demo"]
         else rework.suggest(
-            words, duration, heard, job["low"], job.get("profile") == "rap"
+            words,
+            duration,
+            heard,
+            job["low"],
+            job.get("profile") == "rap",
+            job.get("auto_cut", True),
         ),
         "shots": [],
         "auto": None,
-        "after": clip.get("after", ""),
+        "after": clip.get("after", "") or (clip.get("context") or {}).get("after", ""),
+        # Place of this scene in the recording. Source and output time stay separate.
+        "offset": round(start, 3),
+        "scene_file": name,
     }
 
 

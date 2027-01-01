@@ -57,7 +57,7 @@ def plain(token):
 def load(folder):
     try:
         data = json.loads((folder / "edit.json").read_text("utf-8"))
-        if not (folder / "scene.mp4").is_file():
+        if not (folder / data.get("scene_file", "scene.mp4")).is_file():
             raise FileNotFoundError
         return data
     except (OSError, ValueError):
@@ -132,6 +132,15 @@ def keep(duration, removed):
 
 def moved(t, parts):
     return sum(min(max(t - a, 0.0), b - a) for a, b in parts)
+
+
+def unmoved(t, parts):
+    """Inverse of `moved`: position in the uncut scene for a position in the clip."""
+    for a, b in parts:
+        if t <= b - a:
+            return a + max(0.0, t)
+        t -= b - a
+    return parts[-1][1] if parts else 0.0
 
 
 def move_words(words, parts, lead=0.0):
@@ -318,7 +327,7 @@ def listen(path):
     return tighten.heard(sound, spans) if spans else []
 
 
-def suggest(words, duration, heard, low, rap=False):
+def suggest(words, duration, heard, low, rap=False, auto=True):
     if rap:
         return []
     found = repetitions(words) + pauses(words, duration, heard)
@@ -328,7 +337,7 @@ def suggest(words, duration, heard, low, rap=False):
         if clean and item["start"] < clean[-1]["end"]:
             continue
         size = item["end"] - item["start"]
-        if item["clear"] and left - size >= low:
+        if auto and item["clear"] and left - size >= low:
             item["applied"] = True
             left -= size
         clean.append(item)
@@ -374,13 +383,29 @@ def respell(token, term):
     return match[1] + term.lstrip("@#") + match[3]
 
 
-def glossary(words, terms):
-    edits = []
+def pairs(aliases):
+    """„Hicksfield=Higgsfield“ as confirmed by a person."""
+    result = {}
+    for entry in aliases:
+        wrong, _, term = entry.partition("=")
+        if plain(wrong) and term.strip():
+            result[plain(wrong)] = term.strip()
+    return result
+
+
+def glossary(words, terms, aliases=()):
+    """Certain corrections only. The recognised word stays in `was` and can be restored."""
+    edits, known = [], pairs(aliases)
     for word in words:
+        if word.get("intended"):
+            continue
         hit = near(word["w"], terms)
-        if hit and certain(word["w"], hit):
-            new = respell(word["w"], hit[0])
+        bare = plain(re.sub(r"['’]s\W*$", "", word["w"]))
+        term = known.get(bare) or (hit[0] if hit and certain(word["w"], hit) else None)
+        if term:
+            new = respell(word["w"], term)
             if new != word["w"]:
                 edits.append(f"{word['w']} → {new}")
-                word["w"] = new
+                word.setdefault("was", word["w"])
+                word.update(w=new, by="Alias" if bare in known else "Wörterbuch")
     return edits

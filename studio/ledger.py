@@ -218,7 +218,7 @@ def proofs(job, active, now):
     return rows
 
 
-def tasks(data, statuses, now):
+def tasks(data, statuses, now, budget=None):
     """What needs a person today, most urgent first."""
     rows = []
     profiles = data.get("profiles") or {}
@@ -245,6 +245,25 @@ def tasks(data, statuses, now):
             "Veröffentlichungen",
             action="unpause",
         )
+    if data.get("halted"):
+        add(
+            2,
+            "Produktion ist pausiert",
+            "Schnitt und Cloud-Anfragen warten. Fertige Clips bleiben verfügbar.",
+            "Übersicht",
+            action="unhalt",
+        )
+    if budget:
+        if budget["open"]:
+            add(
+                1,
+                "Ungeklärte Cloud-Kosten",
+                f"{len(budget['open'])} Anfragen ohne sichere Abrechnung. Beim Anbieter nachsehen.",
+                "Verbindungen",
+            )
+        if budget["warning"]:
+            add(0 if budget["warning"] >= 95 else 2, f"Cloud-Limit zu {budget['percent']:.0f} % verwendet".replace(".", ","),
+                "Bei Erreichen der Grenze pausieren nur Cloud-Aufgaben.", "Verbindungen")  # fmt: skip
     for campaign in data["campaigns"]:
         profile = profiles.get(campaign["id"])
         if profile and briefing.outdated(campaign, profile):
@@ -278,7 +297,15 @@ def tasks(data, statuses, now):
                 "Veröffentlichungen",
                 uid,
             )
-        if job["phase"] == "failed" and not job.get("removed"):
+        if job.get("wants"):
+            add(
+                1,
+                "Originaldatei wird gebraucht",
+                f"{name} · {job['wants']['name']}",
+                "Prüfbereich",
+                uid,
+            )
+        elif job["phase"] == "failed" and not job.get("removed"):
             add(
                 1,
                 "Schnitt fehlgeschlagen",
@@ -342,7 +369,7 @@ def tasks(data, statuses, now):
     return rows
 
 
-def metrics(data, since=0):
+def metrics(data, since=0, api=None):
     """Key figures on the level that the available evidence supports."""
     campaigns = {}
     jobs = [
@@ -363,6 +390,13 @@ def metrics(data, since=0):
         )
         campaigns[cid].update(id=cid, name=names.get(cid, "Entfernte Kampagne"))
     total = figures(jobs, sum(lost.values()), costs)
+    gone = [d for d in data.get("discarded") or [] if d["at"] >= since]
+    for cid, entry in [*campaigns.items(), (None, total)]:
+        entry["discarded"] = sum(cid is None or d["campaign"] == cid for d in gone)
+        entry["api"] = (
+            sum((api or {}).values()) if cid is None else (api or {}).get(cid, 0)
+        )
+        entry["produced"] = entry["clips"] + entry["discarded"]
     incidents = [
         dict(e, job=j["id"], title=j.get("title") or j["campaign"]["name"])
         for j in jobs
@@ -393,6 +427,11 @@ def figures(jobs, lost, costs):
     return {
         "clips": len(jobs),
         "approved": len(approved),
+        "recut": round(
+            100 * sum(bool(j.get("revisions")) for j in approved) / len(approved)
+        )
+        if approved
+        else None,
         "minutes": round(minutes, 1),
         "minutes_per_clip": round(minutes / len(approved), 1)
         if approved and minutes

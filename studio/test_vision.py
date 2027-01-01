@@ -2,6 +2,7 @@
 
 import json
 import shutil
+import sqlite3
 import time
 from unittest.mock import AsyncMock, Mock
 
@@ -18,6 +19,7 @@ from . import (
     media,
     ocr,
     rework,
+    store,
 )
 from .accounts import Problem
 from .app import Action, Studio, new_job
@@ -73,11 +75,12 @@ def podcast(rendered, tmp_path, monkeypatch):
     root, recognize = rendered
     target = tmp_path / "copy"
     shutil.copytree(root, target)
-    state = target / "state.json"
-    text = state.read_text("utf-8").replace(
-        json.dumps(str(root)), json.dumps(str(target))
-    )
-    state.write_text(text, "utf-8")
+    with sqlite3.connect(target / store.NAME) as db:
+        db.execute(
+            "update jobs set body=replace(body, ?, ?)",
+            (json.dumps(str(root)), json.dumps(str(target))),
+        )
+    db.close()
     studio = Studio(target)
     # Any further recognition would be a defect.
     monkeypatch.setattr(media, "recognize", recognize)
@@ -650,6 +653,7 @@ RULE = {
 
 def test_rule_mode_needs_proof_and_respects_limits(release, monkeypatch):
     studio, jobs, upload, _ = release
+    studio.unattended = True  # released in code only, see Flow.unattended
     automatic(studio, jobs, monkeypatch)
     with pytest.raises(Problem, match="angenommenen Clip"):
         studio.quick("policy", "cmp", RULE)
@@ -712,6 +716,7 @@ def test_rule_mode_stops_when_unsure(release, monkeypatch, change, reason):
 
 def test_rule_mode_runs_from_folder_to_submission(release, tmp_path, monkeypatch):
     studio, jobs, upload, _ = release
+    studio.unattended = True  # released in code only, see Flow.unattended
     automatic(studio, jobs, monkeypatch)
     studio.save(
         jobs[2],
