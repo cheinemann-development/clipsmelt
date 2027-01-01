@@ -719,7 +719,7 @@ def asset(c, rule):
         cv2.imdecode(np.frombuffer(prepared, dtype=np.uint8), cv2.IMREAD_UNCHANGED)
     ]
     # A file the studio already prepared is compared as it is as well: preparing it a
-    # second time can trim a faint edge and change its size by a pixel.
+    # second time can trim a faint edge, even when the size stays the same.
     given = cv2.imread(str(c.logo), cv2.IMREAD_UNCHANGED)
     if (
         given is not None
@@ -727,7 +727,7 @@ def asset(c, rule):
         and given.shape[2] == 4
         and given.shape[0] <= 114
         and given.shape[1] <= 510
-        and given.shape != logos[0].shape
+        and not np.array_equal(given, logos[0])
     ):
         logos.append(given)
     video, hits, taken = cv2.VideoCapture(str(c.path)), 0, 0

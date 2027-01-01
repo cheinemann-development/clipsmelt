@@ -13,6 +13,7 @@ import json
 import shutil
 import sqlite3
 import subprocess
+from pathlib import Path
 from unittest.mock import Mock
 
 import cv2
@@ -50,8 +51,10 @@ Submit on Whop. Post on YouTube.
 | Cost of models | 00:02-00:40 | Alex and Harry |
 """
 # Sentences of the talk. „|“ is a short break inside a sentence, a number a pause in
-# seconds. „~“ marks sound without words, „^“ a word the first, whole recognition lost:
-# the second start of both repeated phrases and the short reaction.
+# seconds. „~“ marks the rest of a word that began before the clip: its sound starts
+# earlier in the recording, and only heard from there it is a word. „^“ marks a word the
+# first, whole recognition lost: the second start of both repeated phrases and the
+# short reaction.
 TALK = (
     "~rest 0.15 And we spend over ten thousand | ^over ^ten ^thousand dollars a month per person "
     "on various models and we split that across all of our teams. 0.3 So how much do you spend on "
@@ -76,6 +79,10 @@ def script(talk=TALK, start=2.0, word=0.36):
     return out
 
 
+# How long before the clip a cut word began.
+BEFORE = 0.3
+
+
 def colour(index):
     return [LEVELS[index // 25 % 5], LEVELS[index // 5 % 5], LEVELS[index % 5]]
 
@@ -85,7 +92,8 @@ def record(folder, sounds, seconds, name="source.mp4"):
     rate = 48000
     audio = np.zeros(int(seconds * rate), np.float32)
     marks = np.zeros(int(seconds * FPS), int)
-    for _text, a, b, index in sounds:
+    for text, a, b, index in sounds:
+        a -= BEFORE if text.startswith("~") else 0.0
         n = int((b - a) * rate)
         tone = 0.3 * np.sin(2 * np.pi * (BASE + PITCH * index) * np.arange(n) / rate)
         fade = min(n // 2, int(0.012 * rate))
@@ -182,12 +190,15 @@ class Ear:
     def __init__(self, sounds, unknown=()):
         self.names = {i: text for text, _a, _b, i in sounds if i not in unknown}
         self.names[0] = "Paid promotion"
+        self.rest = {i: b - a for text, a, b, i in sounds if text.startswith("~")}
 
     def words(self, path, start=0.0, end=None):
         out = []
         for index, a, b in pitches(path, start, end):
             text = self.names.get(index, "")
-            parts = [p for p in text.lstrip("~^").split() if not text.startswith("~")]
+            # The rest of a word alone is no word. With its beginning it is one.
+            whole = index not in self.rest or b - a > self.rest[index] + 0.1
+            parts = text.lstrip("~^").split() if whole else []
             for k, part in enumerate(parts):
                 step = (b - a) / len(parts)
                 out.append({"w": part, "s": round(a + k * step, 3), "e": round(a + (k + 1) * step, 3), "p": 0.9})  # fmt: skip
@@ -861,30 +872,44 @@ def test_refrain_pause_and_uncertain_words():
     assert [c["clear"] for c in rework.repetitions(doubt)] == [False]
 
 
-def test_opening_sound_without_caption_is_no_proven_remainder(monkeypatch):
-    """Sound at the first picture goes on its own only when no word is found in it."""
+def test_opening_sound_is_a_remainder_only_with_its_word_before_the_clip(monkeypatch):
+    """Sound at the first picture goes on its own only when the recording shows its word began earlier."""
     db = np.full(300, -20.0)
     db[30:60] = -70.0
     heard = [(0.0, 0.3), (0.6, 3.0)]
     words = said("Hello there", 0.65)
-    job = {}
+    source, start = Path("source.mp4"), 12.0
 
-    def cut(ear):
+    def cut(ear, before=(source, start)):
         monkeypatch.setattr(media, "hear", ear)
-        return media.opening_cut(None, db, [dict(w) for w in words], heard, 3.0, job)
+        return media.opening_cut(None, db, [dict(w) for w in words], heard, 3.0, {}, before)  # fmt: skip
+
+    def word(text, a, b):
+        return {"w": text, "s": start + a, "e": start + b, "p": 0.9}
 
     asked = []
-    found = cut(lambda _s, a, b, _j: asked.append((a, b)) or ([], "Test"))
+    across = [word("expensive", -0.3, 0.3)]
+    found = cut(lambda path, a, b, _j: asked.append((path, a, b)) or (across, "Test"))
     assert found["clear"] and found["start"] == 0.0 and 0.3 < found["end"] < 0.6
-    assert asked == [(0.0, found["end"])], "only the sound before the break is heard"
-    # A whole word there, or no way to listen: a person decides.
-    wow = [{"w": "Wow!", "s": 0.0, "e": 0.3, "p": 0.9}]
-    found = cut(lambda *_: (wow, "Test"))
+    assert asked == [(source, start - 2.0, start + found["end"])]
+    # No word found there proves nothing: the same recognition loses a short reaction.
+    found = cut(lambda *_: ([], "Test"))
     assert not found["clear"] and "Anhören" in found["reason"]
-    found = cut(Mock(side_effect=transcribe.TranscriptionUnavailable("kein Modell")))
-    assert not found["clear"]
     picked = rework.suggest(words, 40, [], 30, auto=True, extra=[found])
     assert [c["applied"] for c in picked if c["kind"] == "start"] == [False]
+    # A whole word at the first picture, alone or behind the end of another one.
+    for got in (
+        [word("Wow!", 0.0, 0.3)],
+        [word("Wow!", -0.05, 0.3)],
+        [word("expensive", -0.5, 0.1), word("Wow!", 0.12, 0.3)],
+        [word("expensive", -0.5, -0.02)],
+    ):
+        assert not cut(lambda *_, got=got: (got, "Test"))["clear"], got
+    # No way to listen, or no recording before the scene: a person decides.
+    none = Mock(side_effect=transcribe.TranscriptionUnavailable("kein Modell"))
+    assert not cut(none)["clear"]
+    never = Mock(side_effect=AssertionError("nichts anzuhören"))
+    assert not cut(never, None)["clear"] and not cut(never, (source, 0.0))["clear"]
 
 
 def test_passage_found_again_keeps_a_new_repetition():
@@ -1369,6 +1394,25 @@ def test_external_recogniser_and_labels(tmp_path, small, monkeypatch):
     assert body["summary"]["test_result"].startswith(
         "Angemerkter Fehler nicht nachgewiesen"
     ) or body["summary"]["test_result"].startswith("Prüfung weicht")
+
+
+def test_prepared_logo_is_compared_unchanged_at_the_same_size_too(
+    tmp_path, monkeypatch
+):
+    """Preparing a finished logo again can change a faint edge without changing its size."""
+    logo = np.full((57, 510, 4), 200, np.uint8)
+    path, video = tmp_path / "logo.png", tmp_path / "x.mp4"
+    cv2.imwrite(str(path), logo)
+    again = logo.copy()
+    again[:, 0, 3] = 0
+    monkeypatch.setattr(briefing, "normalize_logo", lambda _raw: cv2.imencode(".png", again)[1].tobytes())  # fmt: skip
+    monkeypatch.setattr(quality, "logo_present", lambda _frame, found, _place: np.array_equal(found, logo))  # fmt: skip
+    media.ff.ffmpeg(
+        "-f", "lavfi", "-i", "color=c=gray:s=1080x1920:r=5:d=1", "-c:v", "libx264",
+        "-preset", "ultrafast", "-pix_fmt", "yuv420p", str(video),
+    )  # fmt: skip
+    case = acceptance.Case(video, {"video": {"duration": 1.0}}, {}, path)
+    assert acceptance.asset(case, {})[0] == acceptance.PASSED
 
 
 def test_acceptance_rules_on_measured_values(tmp_path, monkeypatch):

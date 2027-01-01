@@ -674,22 +674,36 @@ def second_pass(scene, words, heard, duration, job):
     return merged, added, {"spans": len(spans), "model": model, "added": len(added)}
 
 
-def opening_cut(scene, db, words, heard, duration, job):
-    """Sound of a word that began before the clip starts. Returns a cut entry or None."""
+def began_before(source, start, until, job):
+    """Whether a word that began before the scene is still spoken at its first picture.
+
+    Only the recording before the scene shows that. A recognition that finds no word
+    in the opening sound proves nothing: it loses a short reaction just as easily.
+    """
+    if source is None or start < 0.3:
+        return False
+    try:
+        got, _ = hear(source, max(0.0, start - 2.0), start + until, job)
+    except SILENT:
+        return False
+    # The one word at the first picture, with a clear part of it before the scene.
+    across = [w for w in got if w["e"] >= start + 0.08]
+    return len(across) == 1 and across[0]["s"] <= start - 0.12
+
+
+def opening_cut(scene, db, words, heard, duration, job, before=None):
+    """Sound of a word that began before the clip starts. Returns a cut entry or None.
+
+    `before` is the recording and the place of the scene in it. Without it, or without
+    a speech model, the cut stays a suggestion.
+    """
     found = hearing.cut_in(db, hearing.talking(db, heard))
     if not found:
         return None
     at, onset = found
     covered = [w for w in words if w["s"] < at - 0.06]
-    sure = False
-    if not covered:
-        # A missing caption proves nothing: a short reaction is lost just as easily.
-        # Only sound in which a recognition of its own finds no word is a remainder.
-        try:
-            sure = not hear(scene, 0.0, min(duration, at), job)[0]
-        except SILENT:
-            sure = False
-    else:
+    free = not covered
+    if covered:
         # Is the first caption word the sound before the break, or the one behind it?
         try:
             got, _ = hear(scene, max(0.0, at - 0.02), min(duration, at + 4.0), job)
@@ -701,7 +715,7 @@ def opening_cut(scene, db, words, heard, duration, job):
             if said[0] == have[0] and (
                 len(said) < 2 or len(have) < 2 or said[1] == have[1]
             ):
-                sure = True
+                free = True
                 first = words[0]
                 first["s"] = round(
                     max(at + 0.01, min(got[0]["s"], first["e"] - 0.08)), 3
@@ -710,6 +724,8 @@ def opening_cut(scene, db, words, heard, duration, job):
                 first["retimed"] = True
             elif len(have) > 1 and said[0] == have[1]:
                 return None
+    # A missing caption proves no remainder: a short reaction is lost just as easily.
+    sure = free and bool(before) and began_before(*before, at, job)
     return rework._entry(
         "start",
         0.0,
@@ -717,7 +733,7 @@ def opening_cut(scene, db, words, heard, duration, job):
         "Wortrest am Anfang",
         f"Beim ersten Bild läuft bereits Ton, bis {at:.2f} s. "
         + (
-            "Dazu gehört kein Untertitel: Rest des vorherigen Worts."
+            "Die Aufnahme davor zeigt: Das Wort begann vor dem Clip."
             if sure
             else "Ob das ein Wortrest ist, ließ sich nicht sicher erkennen. Anhören."
         ),
@@ -1053,7 +1069,15 @@ def begin(source_folder, folder, job, clip, scene="scene.mp4"):
         return edit
     extra, turns = [], []
     if automatic and db is not None and len(db):
-        head = opening_cut(scene, db, words, heard, duration, job)
+        head = opening_cut(
+            scene,
+            db,
+            words,
+            heard,
+            duration,
+            job,
+            (source_folder / "source.mp4", start),
+        )
         if head:
             extra.append(head)
         late = rework.lead_in(words, head["end"] if head else 0.0, job["low"], duration)
