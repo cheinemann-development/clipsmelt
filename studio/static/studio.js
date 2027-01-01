@@ -12,7 +12,7 @@ createApp({
     guides:false,picture:'',past:null,border:{start:0,end:0},autoCut:true,autoFix:true,keepDays:0,sourceSize:0,aiCap:'',limitCurrency:'usd',aiForm:{enabled:false,allow:{},tasks:[]},
     zone:Intl.DateTimeFormat().resolvedOptions().timeZone,
     taskLabels:{unhalt:'Fortsetzen',unpause:'Fortsetzen',reconcile:'Abgleichen',resume:'Fortsetzen',submit:'Einreichen'},
-    briefLine:0, termInput:'', aud:{languages:[],countries:''}, caption:null, captionSaved:'', shots:[], cutChoice:[], version:'', playhead:0,
+    briefLine:0, termInput:'', aud:{languages:[],countries:''}, caption:null, captionSaved:'', timed:-1, shots:[], cutChoice:[], version:'', playhead:0,
     when:'', gap:60, picked:[], period:'all', lastTouch:0,
     autoVoice:true,speakerZoom:true,cache:true, editor:null, timed:false, logo:null, tagInput:'', renderTags:'',
     edits:{}, storageInput:'', exporting:false, saved:'', autoMetrics:localStorage.getItem('autoMetrics')==='yes', count:1, resetKey:0, useAI:true, hook:'', profile:'speech',whisper:'auto',
@@ -262,6 +262,7 @@ createApp({
       const data=await r.json()
       if(this.job?.id!==id)return
       this.caption=data.words.map(w=>({w:w.w,s:w.s,e:w.e}))
+      this.timed=-1
       this.captionSaved=JSON.stringify(this.caption)
     },
     async addWord(from,to){
@@ -277,7 +278,25 @@ createApp({
       const word={w:'',s:Math.round(s*1000)/1000,e:Math.round(e*1000)/1000}
       this.caption.push(word)
       this.caption.sort((a,b)=>a.s-b.s)
+      this.timed=this.caption.indexOf(word)
       this.$nextTick(()=>document.querySelectorAll('.word input')[this.caption.findIndex(w=>w.s===word.s&&!w.w)]?.focus())
+    },
+    // Start and end of one caption word, typed as clip time and kept between its neighbours.
+    setTime(key,value){
+      const w=this.caption[this.timed],clip=Number(value)
+      if(!w||!Number.isFinite(clip))return
+      const before=this.caption[this.timed-1],after=this.caption[this.timed+1]
+      let t=this.sceneTime(clip)
+      if(key==='s')t=Math.min(Math.max(t,before?before.e:0),w.e-0.05)
+      else t=Math.max(Math.min(t,after?after.s:this.job.scene),w.s+0.05)
+      w[key]=Math.round(t*1000)/1000
+    },
+    async showWord(at){
+      if(!this.caption)await this.loadCaptions()
+      if(!this.caption)return
+      const t=this.sceneTime(at)
+      this.timed=this.caption.findIndex(w=>w.e>t-0.05)
+      this.$nextTick(()=>document.querySelectorAll('.word input')[this.timed]?.focus())
     },
     compare(ids){
       const applied=this.job.suggestions.filter(c=>c.applied).map(c=>c.id)

@@ -107,7 +107,9 @@ def render(src: Path, start: float, end: float, words: list[dict], out_dir: Path
                        overlays=overlays, watermark=rules.get("watermark", ""),
                        words_per_caption=int(rules.get("caption_words", 1)),
                        safe_layout=rules.get("safe_layout", False),
-                       safe_y=int(rules.get("caption_y", 1250)))
+                       safe_y=int(rules.get("caption_y", 1250)),
+                       sentences=bool(rules.get("caption_sentences", False)),
+                       min_show=0.5 if rules.get("caption_sentences") else 0.0)
 
     measured: dict = {}
     af: list[str] = []

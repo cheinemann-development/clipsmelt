@@ -10,7 +10,7 @@ import numpy as np
 
 from clipagent.media import ffmpeg as ff
 
-from . import briefing, ocr, polish, rework
+from . import briefing, hearing, media, ocr, polish, rework
 from .accounts import Problem
 
 
@@ -69,6 +69,59 @@ def notice_level(audio, voice, offset):
     gain = float(window @ reference) / float(reference @ reference)
     said, rest = gain * reference, window - gain * reference
     return 10 * np.log10((np.mean(said**2) + 1e-12) / (np.mean(rest**2) + 1e-12))
+
+
+def notice_place(audio, voice):
+    """Where the spoken notice really sits in the finished mix: (start, end) of its sound."""
+    reference = sound(voice, 10)
+    head = audio[: 8000 * 12]
+    if not audible(reference) or len(head) < len(reference):
+        return None
+    match = cv2.matchTemplate(head[None, :], reference[None, :], cv2.TM_CCORR_NORMED)
+    if float(match.max()) <= 0.35:
+        return None
+    at = int(match.argmax()) / 8000
+    said = hearing.audible(voice) or (0.0, len(reference) / 8000)
+    return round(at + said[0], 2), round(at + said[1], 2)
+
+
+_spoken = {}
+
+
+def speech(path, job):
+    """Recognise the finished sound again and compare it with the captions on screen.
+
+    The render plan alone cannot show a second start that the first recognition
+    dropped. None: nothing to compare. „open“: no local speech model, so a person
+    has to listen.
+    """
+    if (
+        job.get("demo")
+        or job.get("profile") == "rap"
+        or job.get("speech") == "subtitles"
+        or not job.get("timeline")
+    ):
+        return None
+    key = job.get("base_hash") or str(path)
+    try:
+        if key not in _spoken:
+            if len(_spoken) > 8:
+                _spoken.clear()
+            _spoken[key] = media.hear_all(path, job)
+        words, model = _spoken[key]
+    except media.SILENT:
+        return {"open": "Lokales Sprachmodell nicht verfügbar."}
+    if not words:
+        # Captions without a single recognised word prove nothing about the sound.
+        return {"open": "Im fertigen Ton wurde keine Sprache erkannt."}
+    span = job.get("voice_span")
+    ignore = [(span[0] - 0.15, span[1] + 0.15)] if span else []
+    lines = ocr.spans(path.parent / "captions.ass")
+    return {
+        "model": model,
+        "words": len(words),
+        "issues": hearing.compare(words, lines, job["timeline"], ignore),
+    }
 
 
 def intact(path):
@@ -303,12 +356,28 @@ def inspect(path, job, logo_path=None):
             "Werbespur im Mix",
             "Werbespur im Mix nicht nachweisbar.",
         )
-    notice = None
+    notice = placed = None
     if job.get("voice_mixed") and not job.get("lead"):
         level = notice_level(
             audio, path.parent / "voice.wav", job.get("voice_offset", 0)
         )
         notice = "weak" if level is None or level < 3 else "clear"
+    if job.get("voice_mixed"):
+        # Measured on the finished mix, not taken from the plan.
+        placed = notice_place(audio, path.parent / "voice.wav")
+        busy = sorted(
+            [tuple(v) for v in job.get("voiced") or []]
+            + [(w["s"], w["e"]) for w in job.get("timeline") or []]
+        )
+        if placed and any(
+            min(b, placed[1]) - max(a, placed[0]) > 0.05 for a, b in busy
+        ):
+            notice = "covered"
+        elif placed and placed[1] > 10.0:
+            notice = "late"
+        elif placed and notice is None:
+            # Alone in the still opening: found in the mix and free of any speech.
+            notice = "clear"
     if (
         job.get("auto_voice")
         and not job.get("voice_mixed")
@@ -385,6 +454,9 @@ def inspect(path, job, logo_path=None):
     reading = ocr.read(path, job, info.fps, cap_area, hook_area)
     if reading and not reading["unreadable"]:
         checks.append(f"Text gelesen · {reading['count']} Stellen")
+    heard = speech(path, job)
+    if heard and not heard.get("open") and not heard["issues"]:
+        checks.append(f"Ton und Untertitel stimmen überein · {heard['words']} Wörter")
     zooms = []
     if job.get("speaker_zoom") and not job.get("demo"):
         zooms = empty_zooms(path, zoomed(job))
@@ -396,6 +468,8 @@ def inspect(path, job, logo_path=None):
         "errors": errors,
         "reading": reading,
         "notice": notice,
+        "notice_at": placed,
+        "speech": heard,
         "zooms": zooms,
         # Single pictures, not a proof for the time in between.
         "coverage": {
@@ -412,16 +486,20 @@ def zoomed(job):
     """Close-ups of the finished file, chosen automatically or by hand."""
     if not job.get("landscape") or not job.get("scene"):
         return []
-    removed = [
-        (c["start"], c["end"]) for c in job.get("suggestions") or [] if c.get("applied")
-    ]
-    parts = rework.keep(job["scene"], removed)
+    if job.get("plan"):
+        parts, lead = rework.parts_of(job["plan"]), job["plan"]["lead"] / rework.FPS
+    else:
+        # Clips of earlier versions carry no stored cut list.
+        removed = [
+            (c["start"], c["end"])
+            for c in job.get("suggestions") or []
+            if c.get("applied")
+        ]
+        parts, lead = rework.keep(job["scene"], removed), job.get("lead", 0)
     merged = rework.merge_framing(
         [tuple(s) for s in job.get("framed") or []], job.get("shots") or []
     )
-    return [
-        (a, b) for a, b, _ in rework.move_segments(merged, parts, job.get("lead", 0))
-    ]
+    return [(a, b) for a, b, _ in rework.move_segments(merged, parts, lead)]
 
 
 def audit(path, job, root):

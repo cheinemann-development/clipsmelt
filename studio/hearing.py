@@ -1,0 +1,421 @@
+"""What is really audible, measured on the sound and on short, separate recognitions.
+
+A transcript only describes the sound. A gap in the text does not prove a pause, and a
+recogniser that reads a whole clip at once tends to smooth a repeated start away.
+Everything here starts from the level of the decoded sound or from words that were
+recognised in short, bounded windows. Nothing is derived from a file name or a fixed
+second.
+"""
+
+import subprocess
+from difflib import SequenceMatcher
+
+import numpy as np
+
+from clipagent.media import ffmpeg as ff
+from clipagent.media import tighten
+
+from . import claims, ocr, rework
+
+RATE = tighten.RATE
+STEP = 0.01
+# Distance between the spoken notice and any syllable of the conversation.
+SAFETY = 0.15
+NOTICES = {"en": ("paid", "promotion"), "de": ("bezahlte", "werbung")}
+HESITATIONS = {"uh", "um", "äh", "ähm", "hm", "hmm", "mhm", "eh"}
+# Short words two recognitions often hear differently. Alone they prove no missing caption.
+SMALL = {
+    "a", "an", "the", "is", "are", "am", "to", "of", "in", "on", "and", "or", "so", "we", "i", "it", "at", "as", "be",
+    "do", "s", "der", "die", "das", "und", "ist", "zu", "es", "ein", "wir", "ich", "im", "da", "ja",
+}  # fmt: skip
+
+
+def samples(path):
+    return tighten._sound(path)
+
+
+def envelope(sound):
+    """Level in dB for every hundredth of a second."""
+    n = int(RATE * STEP)
+    k = len(sound) // n
+    if not k:
+        return np.zeros(0, np.float32)
+    return 20 * np.log10(np.sqrt((sound[: k * n].reshape(k, n) ** 2).mean(1)) + 1e-5)
+
+
+def talking(db, spans=()):
+    """Typical level of the conversation, measured inside the spoken passages."""
+    if not len(db):
+        return -100.0
+    at = (np.arange(len(db)) + 0.5) * STEP
+    inside = np.zeros(len(db), bool)
+    for a, b in spans:
+        inside |= (at >= a) & (at <= b)
+    pool = db[inside] if inside.any() else db[db > db.max() - 30]
+    return float(np.percentile(pool, 65))
+
+
+def quiet(db, t, radius=0.12, depth=8.0):
+    """The nearest clearly quieter moment around t. Without one, t stays where it is."""
+    i = round(t / STEP)
+    a, b = max(0, i - round(radius / STEP)), min(len(db), i + round(radius / STEP) + 1)
+    if not 0 <= i < len(db) or b - a < 3:
+        return t
+    smooth = np.convolve(np.pad(db, 1, mode="edge"), np.ones(3) / 3, mode="valid")
+    j = a + int(np.argmin(smooth[a:b]))
+    if smooth[i] - smooth[j] < depth:
+        return t
+    return round((j + 0.5) * STEP, 3)
+
+
+def cut_in(db, level, within=1.1):
+    """Sound that is already running at the first picture, up to its first real break.
+
+    Returns (middle of the break, next onset) or None when the clip starts quietly
+    or the first passage runs on without a break.
+    """
+    if len(db) < 60 or db[:3].max() < level - 14:
+        return None
+    low = db[: round(within / STEP)] < level - 16
+    i = 0
+    while i < len(low):
+        if not low[i]:
+            i += 1
+            continue
+        j = i
+        while j < len(low) and low[j]:
+            j += 1
+        if j - i >= 4 and i >= 5 and j < len(low):
+            return round((i + j) / 2 * STEP, 3), round(j * STEP, 3)
+        i = j
+    return None
+
+
+def audible(path):
+    """First and last moment of real sound in a recording, such as the spoken notice."""
+    db = envelope(samples(path))
+    if not len(db):
+        return None
+    loud = np.flatnonzero(db > max(db.max() - 35, -55))
+    if not len(loud):
+        return None
+    return round(float(loud[0] * STEP), 3), round(float((loud[-1] + 1) * STEP), 3)
+
+
+# --- the transcript against the sound ---------------------------------------
+
+
+def plausible(word):
+    """Longest time a caption word can take when spoken."""
+    text = rework.plain(word["w"])
+    digits = sum(c.isdigit() for c in text)
+    return 1.0 + 0.3 * digits if digits else 0.5 + 0.13 * len(text)
+
+
+def stretched(words, heard):
+    """Caption words that span more sound than they hold, or a silence in their middle."""
+    found = []
+    for i, word in enumerate(words):
+        a, b = word["s"], word["e"]
+        inside = sorted(
+            (max(a, s), min(b, e)) for s, e in heard if min(b, e) - max(a, s) > 0.05
+        )
+        if not inside:
+            continue
+        edges = [a, *(x for span in inside for x in span), b]
+        silence = max(edges[k + 1] - edges[k] for k in range(0, len(edges), 2))
+        if b - a > plausible(word) or (silence >= 0.3 and b - a > 0.6):
+            found.append(i)
+    return found
+
+
+def suspects(words, heard, duration):
+    """Short passages worth a second, separate recognition."""
+    spans = list(rework.uncaptioned(words, duration, heard, 0.2))
+    spans += [(words[i]["s"], words[i]["e"]) for i in stretched(words, heard)]
+    merged = tighten._merge(
+        [(max(0.0, a - 0.6), min(duration, b + 0.5)) for a, b in spans], 0.3
+    )
+    # A long passage without captions needs a person, not another guess.
+    return [(round(a, 3), round(b, 3)) for a, b in merged if 0.3 <= b - a <= 12]
+
+
+def key(text):
+    return " ".join(canon(text))
+
+
+def merge(words, found, flagged=()):
+    """Add separately recognised words where the captions are empty.
+
+    Existing words keep text and place. Only a stretched word takes the measured
+    time of the same word. Nothing is invented: every added word was recognised.
+    """
+    words = [dict(w) for w in words]
+    for f in found:
+        for i in flagged:
+            w = words[i]
+            if key(w["w"]) == key(f["w"]) and min(w["e"], f["e"]) > max(w["s"], f["s"]):
+                left = words[i - 1]["e"] if i else 0.0
+                right = words[i + 1]["s"] if i + 1 < len(words) else f["e"]
+                s, e = max(f["s"], left), min(f["e"], max(right, f["s"] + 0.05))
+                if e - s >= 0.05:
+                    w.update(s=round(s, 3), e=round(e, 3), retimed=True)
+                break
+    added = []
+    for f in found:
+        if any(
+            key(w["w"]) == key(f["w"]) and min(w["e"], f["e"]) > max(w["s"], f["s"])
+            for w in words
+        ):
+            continue
+        s, e = f["s"], f["e"]
+        for w in words:
+            if w["s"] <= s < w["e"]:
+                s = w["e"]
+            if w["s"] < e <= w["e"] or (s <= w["s"] and w["e"] <= e):
+                e = min(e, w["s"])
+        if e - s < max(0.08, 0.5 * (f["e"] - f["s"])):
+            continue
+        new = {
+            "w": f["w"],
+            "s": round(s, 3),
+            "e": round(e, 3),
+            "p": f.get("p", 1.0),
+            "recovered": True,
+            "by": "Zweite Erkennung",
+        }
+        words.append(new)
+        words.sort(key=lambda w: w["s"])
+        added.append(new)
+    return words, added
+
+
+def windows(spans, duration, longest=8.0):
+    """One window per spoken passage, so a second start is recognised on its own."""
+    merged = tighten._merge([(a, b) for a, b in spans if b - a >= 0.15], 0.3)
+    if not merged:
+        merged = [(0.0, duration)]
+    result = []
+    for n, (a, b) in enumerate(merged):
+        left = merged[n - 1][1] if n else 0.0
+        right = merged[n + 1][0] if n + 1 < len(merged) else duration
+        a, b = (
+            max(a - 0.2, (a + left) / 2, 0.0),
+            min(b + 0.2, (b + right) / 2, duration),
+        )
+        pieces = max(1, int(np.ceil((b - a) / longest)))
+        size = (b - a) / pieces
+        result += [
+            (round(a + k * size, 3), round(a + (k + 1) * size, 3))
+            for k in range(pieces)
+        ]
+    return result
+
+
+# --- the finished file against its captions -----------------------------------
+
+
+def _pieces(text):
+    return [t for t in (rework.plain(p) for p in text.replace("-", " ").split()) if t]
+
+
+def _collapse(flat):
+    """[(owner, piece)] to [(first owner, token, last owner)] with amounts as figures."""
+    out, k = [], 0
+    while k < len(flat):
+        owner, piece = flat[k]
+        bare = piece.strip("$€£%'")
+        value = claims.parse(bare) if bare else None
+        pronoun = bare in ("one", "eins", "null", "zero")
+        if value is None and bare in claims.ONES:
+            value = float(claims.ONES[bare])
+        j = k + 1
+        while (
+            value is not None
+            and j < len(flat)
+            and flat[j][1] in claims.SCALES
+            and len(flat[j][1]) > 2
+        ):
+            value *= claims.SCALES[flat[j][1]]
+            j += 1
+        if value is None or (pronoun and j == k + 1):
+            token = ocr.fold(piece)
+            if token and token not in rework.CURRENCY:
+                out.append((owner, token, owner))
+            k += 1
+            continue
+        out.append((owner, f"{value:g}", flat[j - 1][0]))
+        k = j
+    return out
+
+
+def canon(text):
+    """Comparable tokens: lower case, no punctuation, amounts as plain figures."""
+    return [t for _, t, _ in _collapse([(0, p) for p in _pieces(text)])]
+
+
+def tokens(words):
+    """Canonical tokens of timed words. An amount spoken in three words is one token."""
+    flat = [(i, p) for i, w in enumerate(words) for p in _pieces(w["w"])]
+    return [
+        {"t": t, "s": words[a]["s"], "e": words[b]["e"], "w": a, "w2": b}
+        for a, t, b in _collapse(flat)
+    ]
+
+
+def alike(a, b):
+    if a == b:
+        return True
+    if min(len(a), len(b)) < 5 or a[0].isdigit() or b[0].isdigit():
+        return False
+    return SequenceMatcher(None, a, b).ratio() >= 0.8
+
+
+def notices(spoken, language):
+    """Where the fixed notice phrase is heard."""
+    phrase = NOTICES.get(language, NOTICES["en"])
+    said = tokens(spoken)
+    found = []
+    for i in range(len(said) - len(phrase) + 1):
+        if all(alike(said[i + k]["t"], p) for k, p in enumerate(phrase)):
+            found.append((said[i]["s"], said[i + len(phrase) - 1]["e"]))
+    return found
+
+
+def compare(spoken, lines, words=None, ignore=()):
+    """Spoken words of the finished file against the caption lines visible at that time.
+
+    `lines` are (start, end, text) as they are on screen. `words` are the single
+    caption words of the render plan, if known: then timing is compared per word.
+    """
+    said = [
+        t
+        for t in tokens(spoken)
+        if not any(a <= (t["s"] + t["e"]) / 2 <= b for a, b in ignore)
+    ]
+    # A fourth value is the most frequent reading of a line read back from pictures.
+    main = [(line[0], line[1], line[3] if len(line) > 3 else line[2]) for line in lines]
+    lines = [tuple(line[:3]) for line in lines]
+    shown = [(a, b, canon(text)) for a, b, text in lines]
+    issues = []
+
+    def visible(tok, pad=0.7):
+        # An amount may run over two caption lines, so the lines of that moment count together.
+        near = " ".join(
+            text for a, b, text in lines if a - pad < tok["e"] and tok["s"] < b + pad
+        )
+        if any(alike(tok["t"], x) for x in canon(near)):
+            return True
+        # Text read back from a picture often comes without its spaces.
+        return not tok["t"][0].isdigit() and tok["t"] in ocr.fold(near)
+
+    missing = [
+        k
+        for k, tok in enumerate(said)
+        if tok["t"] not in HESITATIONS and not visible(tok)
+    ]
+    runs = []
+    for k in missing:
+        if runs and k == runs[-1][-1] + 1 and said[k]["s"] - said[k - 1]["e"] < 0.8:
+            runs[-1].append(k)
+        else:
+            runs.append([k])
+    for run in runs:
+        a, b = said[run[0]]["s"], said[run[-1]]["e"]
+        own = [said[k]["t"] for k in run]
+        near = [
+            t["t"]
+            for k, t in enumerate(said)
+            if k not in run and a - 5 < t["s"] and t["e"] < b + 5
+        ]
+        double = all(t in near for t in own) and (len(own) > 1 or own[0][0].isdigit())
+        # Caption text of that moment that nobody said: the two differ in wording only.
+        around = [t for t in said if a - 1.5 < t["e"] and t["s"] < b + 1.5]
+        other = [
+            x
+            for x in canon(
+                " ".join(text for s, e, text in main if s < b - 0.1 and a + 0.1 < e)
+            )
+            if not any(
+                alike(t["t"], x) or (len(x) >= 6 and len(t["t"]) >= 3 and t["t"] in x)
+                for t in around
+                if t not in (said[k] for k in run)
+            )
+        ]
+        kind = "double" if double else "uncaptioned"
+        if not double and (other or (len(own) == 1 and own[0] in SMALL)):
+            kind = "wording"
+        issues.append(
+            {
+                "kind": kind,
+                "t": round(a, 2),
+                "until": round(b, 2),
+                "text": " ".join(
+                    spoken[i]["w"]
+                    for k in run
+                    for i in range(said[k]["w"], said[k]["w2"] + 1)
+                ),
+                "shown": " ".join(other),
+            }
+        )
+    shown_words = tokens(words) if words else None
+    targets = (
+        [(w["s"], w["e"], w["t"], 0.6, 0.6) for w in shown_words]
+        if shown_words
+        else [(a, b, t, 1.5, 0.7) for a, b, toks in shown for t in toks]
+    )
+    for a, b, token, early, late in targets:
+        if len(token) < 3 and not token[0].isdigit():
+            continue
+        same = [t for t in said if alike(t["t"], token)]
+        if not same or any(t["s"] - early <= a <= t["e"] + late for t in same):
+            continue
+        best = min(same, key=lambda t: abs(t["s"] - a))
+        ahead = best["s"] - a
+        if abs(ahead) <= 6:
+            issues.append(
+                {
+                    "kind": "sync",
+                    "t": round(a, 2),
+                    "until": round(b, 2),
+                    "text": token,
+                    "ahead": round(ahead, 2),
+                }
+            )
+    seen, result = set(), []
+    for item in sorted(issues, key=lambda i: i["t"]):
+        mark = (item["kind"], item["t"], item["text"])
+        if mark not in seen:
+            seen.add(mark)
+            result.append(item)
+    return result
+
+
+# --- joints -------------------------------------------------------------------
+
+
+def clicks(path, joints, rate=48000):
+    """Jumps in the waveform at cut points. A clean joint fades through silence."""
+    data = subprocess.run(
+        [ff._bin("ffmpeg"), "-nostdin", "-v", "error", "-i", str(path), "-vn", "-ac", "1",
+         "-ar", str(rate), "-f", "f32le", "-"],
+        check=True, capture_output=True, timeout=120,
+    ).stdout  # fmt: skip
+    sound = np.frombuffer(data, np.float32)
+    step = np.abs(np.diff(sound))
+    found = []
+    for t in joints:
+        i = round(t * rate)
+        near = step[max(0, i - rate // 50) : i + rate // 50]
+        around = np.concatenate(
+            [
+                step[max(0, i - rate // 2) : max(0, i - rate // 50)],
+                step[i + rate // 50 : i + rate // 2],
+            ]
+        )
+        if not len(near) or not len(around):
+            continue
+        usual = float(np.percentile(around, 99.9))
+        if float(near.max()) > max(0.08, 3 * usual):
+            found.append(round(t, 3))
+    return found

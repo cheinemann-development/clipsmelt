@@ -6,7 +6,7 @@ from difflib import SequenceMatcher
 
 from clipagent.media import captions
 
-from . import editorial, rework
+from . import claims, editorial, rework
 from .accounts import Problem
 
 NUMBER = r"[$€£]?\d+(?:[,.]\d+)*"
@@ -269,6 +269,9 @@ def fallback(job):
         and "viral" in text.casefold()
     ):
         return "Do viral videos need PhD-level AI?"
+    own = amount_hook(text)
+    if own:
+        return own
     questions = re.findall(r"(?:^|[.!?]\s+)([^.!?]{8,46}\?)", text)
     if questions:
         return questions[0].strip()
@@ -287,6 +290,105 @@ def fallback(job):
         if job.get("language") == "en"
         else "Was fällt hier auf?"
     )
+
+
+PERIODS = {
+    "month": r"(?:a|per|each|every)\s+month|monthly|(?:pro|im|je)\s+monat|monatlich",
+    "year": r"(?:a|per|each|every)\s+year|yearly|annual(?:ly)?|(?:pro|im|je)\s+jahr|jährlich",
+    "week": r"(?:a|per|each|every)\s+week|weekly|(?:pro|je)\s+woche|wöchentlich",
+    "day": r"(?:a|per|each|every)\s+day|daily|(?:pro|am|je)\s+tag|täglich",
+}
+REFERENCES = {
+    "person": r"(?:a|per|each|every)\s+(?:person|head|employee)|per capita|(?:pro|je)\s+(?:person|kopf|mitarbeiter)",
+    "user": r"(?:a|per|each|every)\s+(?:user|seat|customer)|(?:pro|je)\s+(?:nutzer|kunde)",
+}
+REASONS = {
+    "missing": "Betrag kommt im Clip nicht vor",
+    "limit": "Einschränkung wie „over“ fehlt",
+    "period": "Zeitraum fehlt",
+    "wrong_period": "Zeitraum passt nicht zum Gesagten",
+    "wrong_reference": "Bezugsgröße passt nicht zum Gesagten",
+}
+
+
+def _named(patterns, text):
+    return {k for k, p in patterns.items() if re.search(rf"\b(?:{p})\b", text, re.I)}
+
+
+def _sentences(text, value):
+    """The sentences in which this amount is said."""
+    return [
+        s
+        for s in re.split(r"(?<=[.!?])\s+", text)
+        if any(
+            abs(n["value"] - value) <= 1e-6 * max(1, abs(value))
+            for n in claims.numbers(s)
+        )
+    ]
+
+
+def hook_check(hook, spoken):
+    """An opening against what is said: amount, limit, period and what it refers to.
+
+    Returns [{raw, reason}]. Empty means every figure of the opening is said like this.
+    """
+    found = list(claims.unsupported(hook, spoken))
+    done = {item["raw"] for item in found}
+    periods, references = _named(PERIODS, hook), _named(REFERENCES, hook)
+    for item in claims.numbers(hook):
+        if item["raw"] in done:
+            continue
+        said = _sentences(spoken, item["value"])
+        if not said:
+            continue
+        said_periods = [_named(PERIODS, s) for s in said]
+        said_refs = [_named(REFERENCES, s) for s in said]
+        if periods and not any(periods & p for p in said_periods):
+            found.append({"raw": item["raw"], "reason": "wrong_period"})
+        elif not periods and all(said_periods):
+            found.append({"raw": item["raw"], "reason": "period"})
+        if references and not any(references & r for r in said_refs):
+            found.append({"raw": item["raw"], "reason": "wrong_reference"})
+    return found
+
+
+def amount_hook(text):
+    """The largest amount of the clip with its limit and period, in the speaker's own terms."""
+    best = None
+    for item in claims.numbers(text):
+        if item["value"] < 1000 or not item["limit"]:
+            continue
+        said = _sentences(text, item["value"])
+        period = next((p for s in said for p in sorted(_named(PERIODS, s))), None)
+        if period and (best is None or item["value"] > best[0]):
+            best = (item["value"], period, said[0])
+    if not best:
+        return ""
+    value, period, sentence = best
+    limit = next(
+        (w for w in ("over", "under", "nearly", "almost", "about", "über", "unter", "fast", "rund")
+         if re.search(rf"\b{w}\b", sentence, re.I)),
+        "",
+    )  # fmt: skip
+    if not limit:
+        return ""
+    english = limit in ("over", "under", "nearly", "almost", "about")
+    size = (
+        f"{value / 1e9:g}B" if value >= 1e9 else f"{value / 1e6:g}M" if value >= 1e6 else f"{value / 1e3:g}K"
+    )  # fmt: skip
+    money = re.search(r"[$€£]|dollars?|euros?", sentence, re.I)
+    sign = (
+        ""
+        if not money
+        else "€"
+        if money[0].casefold().startswith(("€", "euro"))
+        else "£"
+        if money[0] == "£"
+        else "$"
+    )
+    words = {"month": ("a month", "im Monat"), "year": ("a year", "im Jahr"), "week": ("a week", "pro Woche"), "day": ("a day", "pro Tag")}  # fmt: skip
+    hook = f"{limit.capitalize()} {sign}{size} {words[period][0 if english else 1]}?"
+    return hook if not hook_check(hook, text) else ""
 
 
 def hook_ass(text, top=350):
