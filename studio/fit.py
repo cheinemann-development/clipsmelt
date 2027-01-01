@@ -68,7 +68,30 @@ def checks(campaign, profile, audience, can_submit, today=None):
     def add(state, label, text):
         rows.append({"state": state, "label": label, "text": text})
 
-    add("ok", "Plattform", "YouTube ist zugelassen.")
+    if campaign.get("manual"):
+        add(
+            "open",
+            "Plattform",
+            "Von Hand erfasst. Plattform und Laufzeit beim Anbieter prüfen.",
+        )
+        states = {
+            "joined": ("ok", "Nach deiner Angabe beigetreten."),
+            "invited": ("open", "Eingeladen. Beitritt beim Anbieter abschließen."),
+            "available": (
+                "open",
+                "Verfügbar, noch nicht beigetreten. Beitritt beim Anbieter.",
+            ),
+        }
+        state, text = states[campaign.get("membership", "joined")]
+        add(state, "Teilnahme", text)
+    else:
+        add("ok", "Plattform", "YouTube ist zugelassen.")
+        if campaign.get("membership") == "listed":
+            add(
+                "ok",
+                "Teilnahme",
+                "Beigetreten oder eingeladen. Content Rewards unterscheidet das in der Liste nicht.",
+            )
     rules = briefing.current(profile["rules"]) if profile else None
     languages = audience.get("languages") or []
     if not rules:

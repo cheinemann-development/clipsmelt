@@ -12,6 +12,8 @@ from clipagent.media.reframe import Reframe
 
 RATE = 4
 WIDTH = 512
+START_VOTES = 3
+HOLD_VOTES = 2
 
 
 def faces(frame, frontal, profile):
@@ -65,14 +67,22 @@ def focus(current, previous):
 
 
 def shots(samples, duration):
-    """Vote per second. Require consistent evidence before changing framing."""
+    """Vote per second. Require consistent evidence before changing framing.
+
+    A zoom starts only with a clear majority and may continue with a weaker one,
+    so a short uncertain detection neither starts nor interrupts it.
+    """
     result = []
     for i in range(0, len(samples), RATE):
         window = [x for x in samples[i : i + RATE] if x is not None]
         if len(window) < 2:
             continue
         center = statistics.median(window)
-        if sum(abs(x - center) < 0.09 for x in window) < 2:
+        votes = sum(abs(x - center) < 0.09 for x in window)
+        going = (
+            result and result[-1][1] == i / RATE and abs(result[-1][2] - center) < 0.085
+        )
+        if votes < (HOLD_VOTES if going else START_VOTES):
             continue
         a, b = i / RATE, min(duration, i / RATE + 1)
         if b <= a:

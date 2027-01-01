@@ -100,11 +100,16 @@ def terms(job):
         ]
     ).casefold()
     known = [n for n in NAMES if n.casefold() in context]
-    return list(dict.fromkeys([*rules.get("terms", []), *known]))
+    return list(
+        dict.fromkeys([*rules.get("terms", []), *rules.get("persons", []), *known])
+    )
 
 
-def grouped(words, job):
-    """Preserve first start and last end. Never write into Whisper's cache."""
+def grouped(words, job, manual=False):
+    """Preserve first start and last end. Never write into Whisper's cache.
+
+    With `manual` the person delivered the captions: spellings stay exactly as they are.
+    """
     names = {name.casefold(): name for name in NAMES}
     for term in job.get("rules", {}).get("terms", []):
         names[re.sub(r"\W", "", term).casefold()] = term
@@ -112,6 +117,10 @@ def grouped(words, job):
         name = tag.lstrip("@#")
         if name.isalnum() and len(name) >= 5:
             names[name.casefold()] = name
+    for wrong, term in rework.pairs(job.get("rules", {}).get("aliases", [])).items():
+        names[wrong] = term
+    if manual:
+        names = {}
     result = []
     for raw in words:
         word = raw["w"].strip()
@@ -123,8 +132,10 @@ def grouped(words, job):
             right = word.rstrip(".,!?;:")
             joined = (left + right).casefold()
             combined = None
-            if joined in names:
+            if joined in names and not re.search(r"[.!?;:]$", left):
                 combined = names[joined] + word[len(right) :]
+                prev.setdefault("was", prev["w"] + " " + word)
+                prev["by"] = "Getrennter Name"
             elif (
                 (left in ("$", "€", "£") and re.fullmatch(NUMBER, right))
                 or (re.fullmatch(NUMBER, left) and re.fullmatch(r"[,.]\d+", right))
@@ -146,6 +157,10 @@ def grouped(words, job):
                 combined = left + ("" if right == "%" else " ") + word
             if combined:
                 prev.update(w=combined, e=max(raw["e"], prev["e"]))
+                if prev.get("was") and not prev["was"].endswith(word):
+                    prev["was"] += " " + word
+                if "ids" in raw:
+                    prev["ids"] = [*prev.get("ids", []), *raw["ids"]]
                 continue
         result.append(dict(raw, w=word))
     return result
@@ -169,8 +184,11 @@ def spelling(words, job, clip, model):
         model,
         limit=350,
         read_timeout=60,
+        schema=editorial.Changes,
     )
     changes = editorial.parse_object(raw)["changes"]
+    if isinstance(changes, list):
+        changes = {str(c["index"]): c["word"] for c in changes}
     if not isinstance(changes, dict) or len(changes) > 12:
         raise ValueError
     accepted = []
@@ -207,13 +225,17 @@ def spelling(words, job, clip, model):
         value = new + match[2]
         if value != old:
             accepted.append(f"{old} → {value}")
-            token["w"] = value
+            token.setdefault("was", old)
+            token.update(w=value, by="KI-Vorschlag")
     return accepted
 
 
-def prepare(clip, job, model, ai):
-    words = grouped(clip["words"], job)
-    edits, warning = rework.glossary(words, terms(job)), ""
+def prepare(clip, job, model, ai, *, manual=False):
+    words = grouped(clip["words"], job, manual)
+    aliases = job.get("rules", {}).get("aliases", [])
+    # Delivered captions are only reported, never changed without consent.
+    edits = [] if manual else rework.glossary(words, terms(job), aliases)
+    warning = ""
     if ai and words:
         try:
             edits += editorial.local(spelling, words, job, clip, model)

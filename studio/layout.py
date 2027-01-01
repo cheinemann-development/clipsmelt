@@ -73,6 +73,38 @@ def covered(top, bottom, boxes):
     return hit / len(boxes)
 
 
+def shared(a, b):
+    """Overlap of two rectangles (x, y, w, h) as a share of the smaller one."""
+    width = min(a[0] + a[2], b[0] + b[2]) - max(a[0], b[0])
+    height = min(a[1] + a[3], b[1] + b[3]) - max(a[1], b[1])
+    if width <= 0 or height <= 0:
+        return 0.0
+    return width * height / min(a[2] * a[3], b[2] * b[3])
+
+
+def elements(place, *, logo=None, notice=False, hook=False):
+    """Rectangles that are really used in the 1080 × 1920 picture."""
+    found = {"Untertitel": (75, place["caption"] - 80, 860, 160)}
+    if notice:
+        found["Werbehinweis"] = (307, 145, 466, 70)
+    if hook:
+        found["Einstieg"] = (60, place["hook"], 960, 230)
+    if logo:
+        found["Logo"] = tuple(logo)
+    return found
+
+
+def collisions(found):
+    """Pairs of fixed elements that cover each other."""
+    names = list(found)
+    return [
+        (a, b)
+        for i, a in enumerate(names)
+        for b in names[i + 1 :]
+        if shared(found[a], found[b]) > 0.02
+    ]
+
+
 def choose(boxes, logo_top=None, lead=0.0):
     def free(top, bottom):
         return logo_top is None or bottom <= logo_top or top >= logo_top + LOGO_HEIGHT
