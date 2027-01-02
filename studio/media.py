@@ -246,13 +246,16 @@ def passages(words, energy, duration, low, high, exclude, inside=None):
     return candidates, refused
 
 
-def distinct(candidates):
+def distinct(candidates, first=()):
     """Different passages in the order of their local score: whole statements first.
+
+    `first`: the local selection. It always takes part, so a model never has less to
+    choose from than the run without one would deliver.
 
     This is the wide choice for a model. Variants of the same place or the same words
     are dropped, so a number of passages really means that many subjects.
     """
-    kept = []
+    kept = [(item, search.vocabulary(item["text"])) for item in first]
     for item in sorted(
         candidates, key=lambda c: (not c["complete"], -c["score"], c["start"])
     ):
@@ -275,7 +278,11 @@ def moments(
         # A batch contains fewer clips rather than half sentences or repeats.
         whole = [c for c in candidates if c["complete"]]
         refused += [
-            dict(c, code="incomplete", reason="Kein vollständiger Gedanke: Anfang oder Ende fehlt")
+            dict(
+                c,
+                code="incomplete",
+                reason="Kein vollständiger Gedanke: Anfang oder Ende fehlt",
+            )
             for c in candidates
             if whole and not c["complete"]
         ]
@@ -305,7 +312,11 @@ def moments(
                 )
             )
         refused += [
-            dict(c, code="overlap", reason="Überschneidet sich mit einer besseren Passage")
+            dict(
+                c,
+                code="overlap",
+                reason="Überschneidet sich mit einer besseren Passage",
+            )
             for c in pool
             if not any(c is x for x in chosen)
         ]
@@ -320,7 +331,8 @@ def moments(
             break
     if report is not None:
         refused += [
-            dict(c, code="surplus", reason="Schwächer als die gewählte Passage") for c in ranked[1:]
+            dict(c, code="surplus", reason="Schwächer als die gewählte Passage")
+            for c in ranked[1:]
         ]
         report.extend(summary(refused, ranked[:1]))
     if not ranked:
@@ -581,21 +593,24 @@ def prepare(folder, job, progress, *, report=None, source_hash=None, known=None)
     # Room for the spoken notice, so that it never has to cover the talk.
     top = max(job["low"], job["high"] - job.get("notice_room", 0.0))
     high = min(top, max(job["low"], available / limit * 0.9)) if limit > 1 else top
+    if inside:
+        # Delivered captions hold the whole recording. Only the released part may go on from here.
+        transcript["words"] = [
+            w for w in transcript["words"]
+            if any(a - 0.05 <= (w["s"] + w["e"]) / 2 <= b + 0.05 for a, b in inside)
+        ]  # fmt: skip
     words, energy = transcript["words"], ff.audio_energy_per_second(source)
-    skipped = []
-    candidates = moments(
-        words, energy, info.duration, job["low"], high, job["exclude"], limit, skipped, inside
-    )  # fmt: skip
-    if not candidates:
-        raise Problem(
-            "Keine passende Passage. Länge, Ausschlüsse und Untertitel prüfen."
-        )
+    skipped, candidates = [], []
+    # Without a local passage the topic search may still find one, and the order keeps its report.
+    with suppress(Problem):
+        candidates = moments(
+            words, energy, info.duration, job["low"], high, job["exclude"], limit, skipped, inside
+        )  # fmt: skip
     transcript.update(skipped=skipped, wanted=limit)
     if job.get("use_ai") and not job["demo"]:
         # Without this wide choice a model would only see what the local score prefers.
-        transcript["pool"] = distinct(
-            passages(words, energy, info.duration, job["low"], top, job["exclude"], inside)[0]
-        )  # fmt: skip
+        wide = passages(words, energy, info.duration, job["low"], top, job["exclude"], inside)[0]  # fmt: skip
+        transcript["pool"] = distinct(wide, candidates if limit > 1 else candidates[:1])
     if limit > 1:
         return info, transcript, candidates, "Lokale Stapelauswahl"
     return info, transcript, candidates[:1], "Lokale Bewertung"
@@ -1119,9 +1134,7 @@ def begin(source_folder, folder, job, clip, scene="scene.mp4"):
         with suppress(OSError, ValueError):
             db = hearing.envelope(hearing.samples(scene))
         if heard:
-            words, second, note = second_pass(
-                scene, words, heard, duration, job, db
-            )
+            words, second, note = second_pass(scene, words, heard, duration, job, db)
     # Every word keeps one id from here on, also those only the second recognition heard.
     refine.label(words, start)
     edit = {

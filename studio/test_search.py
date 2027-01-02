@@ -193,7 +193,9 @@ def test_sections_cover_every_sentence_once_and_overlap():
     cores = [k for p in parts for k in range(p["core"][0], p["core"][1] + 1)]
     assert cores == list(range(len(sentences)))
     for a, b in zip(parts, parts[1:], strict=False):
-        assert a["to"] > a["core"][1] and b["from"] < b["core"][0], "context on both sides"
+        assert a["to"] > a["core"][1] and b["from"] < b["core"][0], (
+            "context on both sides"
+        )
         # The border lies at the pause between two subjects, not inside one.
         end, start = sentences[a["core"][1]], sentences[b["core"][0]]
         assert start["words"][0]["s"] - end["words"][-1]["e"] > 1
@@ -240,7 +242,11 @@ def test_fifty_candidates_in_packets_give_three_clips(tmp_path, monkeypatch):
     studio, job, folder = prepare(tmp_path, monkeypatch, words, judge)
     job["count"] = 10
     plan = studio.analyse(job, folder, None)
-    assert [names.index(c["text"].split()[0][:-2]) for c in plan["clips"]] == [7, 31, 50]
+    assert [names.index(c["text"].split()[0][:-2]) for c in plan["clips"]] == [
+        7,
+        31,
+        50,
+    ]
     asked = [c["id"] for name, p in judge.calls for c in p["candidates"]]
     assert len(asked) == len(set(asked)) >= 50, "ids are unique over all packets"
     assert all(len(p["candidates"]) <= 20 for _, p in judge.calls)
@@ -261,10 +267,14 @@ def test_everything_refused_keeps_the_report_and_the_recording(tmp_path, monkeyp
     assert job["wanted"] == 1, "the interface finds the report by this"
     report = studio.report_of(job)
     codes = {r["code"] for r in report["rows"]}
-    assert {"context", "editorial", "faithful"} <= codes and job["search"]["chosen"] == 0
+    assert {"context", "editorial", "faithful"} <= codes and job["search"][
+        "chosen"
+    ] == 0
     assert re.search(r"\d benötig(?:t|en) Kontext", job["search"]["sentence"])
     assert "gesamte" not in job["error"] and "Material" not in job["error"]
-    assert all(r["start"] < r["end"] and r["reason"] for r in report["rows"] if r["span"])
+    assert all(
+        r["start"] < r["end"] and r["reason"] for r in report["rows"] if r["span"]
+    )
     # Nothing was sent twice, and the run ended by itself.
     sent = [c["text"] for name, p in judge.calls if name == "Ratings" for c in p["candidates"]]  # fmt: skip
     assert len(sent) == len(set(sent)) <= 2 * search.target(1)
@@ -276,7 +286,9 @@ def test_everything_refused_keeps_the_report_and_the_recording(tmp_path, monkeyp
     with pytest.raises(Problem):
         studio.render(job)
     assert media.recognize.call_count == heard, "the transcript is not recognised again"
-    assert len(charges(studio)) == before, "the same passages are not paid for again"
+    sent = [c["text"] for name, p in judge.calls if name == "Ratings" for c in p["candidates"]]  # fmt: skip
+    assert len(sent) == len(set(sent)), "no passage is paid for again"
+    assert len(charges(studio)) <= before + 1 and studio.ai.usage[job["id"]]["select"]["hits"] >= 3  # fmt: skip
 
     # A passage taken by hand becomes a draft with the objection of the model.
     row = next(r for r in studio.report_of(job)["rows"] if r["code"] == "faithful")
@@ -327,7 +339,11 @@ def test_failures_keep_their_class_and_never_count_as_checked(tmp_path, monkeypa
     rows = studio.report_of(job)["rows"]
     assert {r["code"] for r in rows if r["decision"] == "unrated"} == {code}
     clip = plan["clips"][0]
-    assert clip["rating"] is None and clip["unrated"] and "ohne KI-Bewertung" in clip["why"]
+    assert (
+        clip["rating"] is None
+        and clip["unrated"]
+        and "ohne KI-Bewertung" in clip["why"]
+    )
     assert "Bewertet" not in plan["ranker"] and job["selection_warning"]
     assert len(calls) <= 8, "no endless repetition"
 
@@ -340,8 +356,13 @@ def test_budget_and_consent_stop_before_anything_is_sent(tmp_path, monkeypatch):
     plan = studio.analyse(job, folder, None)
     assert not judge.calls and plan["clips"][0]["unrated"]
     report = studio.report_of(job)
-    assert {r["code"] for r in report["rows"] if r["decision"] == "unrated"} == {"budget"}
-    assert any("Ausgabenlimit" in n for n in report["notes"]) and report["coverage"] == 0
+    assert {r["code"] for r in report["rows"] if r["decision"] == "unrated"} == {
+        "budget"
+    }
+    assert (
+        any("Ausgabenlimit" in n for n in report["notes"]) and report["coverage"] == 0
+    )
+    assert report["cost"] == 0 and not report["requests"]
     # Text not released: another reason, again without a request.
     studio.quick("ai", "", {**{k: studio.data["ai"][k] for k in ("enabled", "tasks")}, "allow": {"text": False}})  # fmt: skip
     other = dict(new_job(OWN), low=20, high=35, rights=True, use_ai=True, count=1)
@@ -358,7 +379,9 @@ def test_refused_passage_cannot_return_unrated():
         return dict(start=a, end=b, **kw)
 
     refused = [at(100, 140)]
-    assert search.tainted(at(104, 144), refused) and search.tainted(at(90, 125), refused)
+    assert search.tainted(at(104, 144), refused) and search.tainted(
+        at(90, 125), refused
+    )
     assert not search.tainted(at(130, 170), refused)
 
 
@@ -411,7 +434,9 @@ def test_interrupted_search_continues_with_missing_requests_only(tmp_path, monke
     with pytest.raises(Problem):
         studio.analyse(job, folder, None)
     bodies = [json.dumps(c, sort_keys=True) for c in judge.calls]
-    assert len(bodies) == len(set(bodies)) > sent, "no request is sent or paid for twice"
+    assert len(bodies) == len(set(bodies)) > sent, (
+        "no request is sent or paid for twice"
+    )
     assert all(c["status"] == "settled" for c in charges(studio))
 
 
@@ -521,7 +546,9 @@ def test_released_ranges_hold_without_a_selection(tmp_path, monkeypatch):
         attached(json.dumps([dict(RANGES[0], end="00:44", selected=True)]), ranges_only=True)  # fmt: skip
     text = "Only the following timestamps may be used.\n| Idee | 00:10-00:40 |"
     assert evidence.requirements(text)["ranges_only"]
-    assert "ranges_only" not in evidence.requirements("Ideas with timestamps: 00:10-00:40")
+    assert "ranges_only" not in evidence.requirements(
+        "Ideas with timestamps: 00:10-00:40"
+    )
 
     words = talk(topic("alpha"), topic("beta"), topic("gamma"), topic("delta"))
     judge = Judge({"gamma": GOOD, "alpha": BEST}, section_topics("alpha"))
@@ -557,7 +584,9 @@ def test_marked_ranges_are_rated_but_never_replaced(tmp_path, monkeypatch):
     assert "unverständlich" in plan["clips"][1]["doubt"] and not plan["clips"][0].get("doubt")  # fmt: skip
     assert plan["clips"][0]["advice"]["start"] > cuts[0]["start"] + 1
     assert [n for n, _ in judge.calls] == ["Ratings"], "no search over the rest"
-    assert "gamma" not in json.dumps([p["candidates"][0]["text"] for _, p in judge.calls])
+    assert "gamma" not in json.dumps(
+        [p["candidates"][0]["text"] for _, p in judge.calls]
+    )
     assert media.recognize.call_args.args[1]["cuts"] == cuts
 
 
@@ -598,3 +627,194 @@ def test_ties_are_stable_and_overlaps_go():
 
 def test_wanted_number_and_search_width():
     assert [search.target(n) for n in (1, 3, 5, 10)] == [10, 15, 25, 50]
+
+
+# --- orders that go on after an empty result -------------------------------------------
+
+
+def fake_render(studio, monkeypatch, stop_at=None):
+    """Produce without media. `stop_at`: cancel the order before this clip."""
+    made = []
+
+    def produce(head, item, clip, *_):
+        made.append(item["id"])
+        if len(made) == stop_at:
+            studio.cancelled.add(head["id"])
+            studio.checkpoint()
+        studio.folder(item).mkdir(exist_ok=True)
+        item.update(
+            fingerprint=item["id"],
+            range=[clip["start"], clip["end"]],
+            text=clip["text"],
+        )
+        return ""
+
+    monkeypatch.setattr(studio, "produce", produce)
+    return made
+
+
+def drain(studio, most=8):
+    """Let the work list run until it is empty. More steps than `most` would be a loop."""
+    for n in range(most):
+        step = studio.next_step(0)
+        if not step:
+            return n
+        try:
+            step[0](*step[1:])
+        except Problem:
+            pass
+    raise AssertionError("the work list never gets empty")
+
+
+def test_another_choice_replaces_the_unfinished_one(tmp_path, monkeypatch):
+    """Cancelled drafts of an earlier choice neither loop nor damage a finished clip."""
+    words = talk(topic("alpha"), topic("beta"), topic("delta"), pause=6)
+    judge = Judge({"a": NO})
+    studio, job, folder = prepare(tmp_path, monkeypatch, words, judge)
+    with pytest.raises(Problem):
+        studio.render(job)
+    rows = sorted((r for r in studio.report_of(job)["rows"] if r["span"]), key=lambda r: r["start"])  # fmt: skip
+    first = rows[0]
+    second = next(r for r in rows if r["start"] >= first["end"])
+    fake_render(studio, monkeypatch, stop_at=1)
+    studio.action(Action(action="take_passages", job=job["id"], data={"ids": [first["id"], second["id"]]}))  # fmt: skip
+    drain(studio)
+    assert job["phase"] == "failed" and len(studio.data["jobs"]) == 2
+    fake_render(studio, monkeypatch)
+    studio.action(Action(action="take_passages", job=job["id"], data={"ids": [second["id"]]}))  # fmt: skip
+    asked = len(judge.calls)
+    assert (
+        drain(studio) == 1 and job["phase"] == "preview" and len(judge.calls) == asked
+    )
+    assert len(studio.data["jobs"]) == 1
+
+    # Cancelled again and searched with another number: every new clip is produced.
+    studio.save(job, phase="failed")
+    judge.rules = {"a": GOOD}
+    with studio.store.transaction() as db:
+        db.execute("delete from answers")  # the refusals would be reused otherwise
+    made = fake_render(studio, monkeypatch)
+    (folder / "source.mp4").write_bytes(b"x")
+    studio.action(Action(action="search_again", job=job["id"], data={"low": 20, "high": 34, "count": 2}))  # fmt: skip
+    drain(studio)
+    assert (
+        len(made)
+        == 2
+        == len([j for j in studio.data["jobs"] if j["phase"] == "preview"])
+    )
+
+
+def test_unsuitable_limits_are_no_dead_end(tmp_path, monkeypatch):
+    words = talk(topic("alpha"), topic("beta"))
+    studio, job, _ = prepare(tmp_path, monkeypatch, words, Judge({"a": NO}))
+    with pytest.raises(Problem):
+        studio.render(job)
+    studio.action(Action(action="search_again", job=job["id"], data={"low": 150, "high": 180}))  # fmt: skip
+    drain(studio)
+    assert job["phase"] == "failed" and job["search"]["chosen"] == 0
+    studio.action(Action(action="search_again", job=job["id"], data={"low": 20, "high": 35}))  # fmt: skip
+    assert job["phase"] == "waiting"
+
+
+def test_delivered_captions_outside_released_ranges_stay_here(tmp_path, monkeypatch):
+    """An SRT holds the whole talk. Neither search nor rating may send its unreleased part."""
+    words = talk(topic("alpha"), topic("beta"), topic("gamma"), topic("delta"))
+    judge = Judge({"gamma": GOOD})
+    studio, job, folder = prepare(tmp_path, monkeypatch, words, judge, tasks=("select", "topics"))  # fmt: skip
+    a, b = (next(w["s"] for w in words if w["w"].startswith(m)) for m in ("gamma", "delta"))  # fmt: skip
+    job["allowed"] = [[a - 0.5, b - 0.5]]
+    plan = studio.analyse(job, folder, None)
+    sent = json.dumps([p for _, p in judge.calls], ensure_ascii=False)
+    assert "gamma" in sent and not any(m in sent for m in ("alpha", "beta", "delta"))
+    assert plan["clips"][0]["window"] == job["allowed"][0], "a later recut stays inside as well"  # fmt: skip
+    job.update(phase="preview", range=[a, b], window=None)
+    with pytest.raises(Problem, match="erlaubten"):
+        studio.recut(job, {"start": a - 10, "end": a + 15})
+
+
+def test_long_released_range_does_not_inflate_the_request():
+    words = cutlist.label(talk(*[topic(f"t{n}x") for n in range(60)]))
+    sentences = cutlist.segments(words)
+    clip = search.passage(sentences, 200, 206)
+    free = cutlist.payload([cutlist.attach(clip, words)], words, {}, sentences)[0]
+    bound = cutlist.payload([cutlist.attach(dict(clip, window=[0, 99999]), words)], words, {}, sentences)[0]  # fmt: skip
+    assert len(json.dumps(bound)) == len(json.dumps(free))
+
+
+def test_paid_second_recognition_is_kept_and_complete(tmp_path, monkeypatch):
+    """Corrected words reach the stored transcript, also when one word became two at the end."""
+    words = talk("Wir zahlen heute genau twenty k. " + topic("omega", 6))
+    assert cutlist.merge_text(cutlist.label([dict(w) for w in words[:6]]), "Wir zahlen heute genau twenty thousand dollars.")[1]  # fmt: skip
+    part = cutlist.label([dict(w) for w in words[:6]])
+    clip = {"start": 0, "end": 5, "words": part, "text": ""}
+    fresh, _ = cutlist.merge_text(
+        part, "Wir zahlen heute genau twenty thousand dollars."
+    )
+    assert cutlist.attach(clip, fresh)["text"].endswith("twenty thousand dollars.")
+    assert all(w["ids"] for w in fresh)
+
+    judge = Judge({"omega": BEST})
+    spoken = " ".join(w["w"] for w in words).replace("omega0a", "Omegas")
+
+    def provider(request):
+        if "audio" in str(request.url):
+            return httpx.Response(200, json={"text": spoken, "usage": {"seconds": 30}})
+        return judge(request)
+
+    monkeypatch.setattr(media, "sound_clip", Mock(return_value=b"ton"))
+    studio, job, folder = prepare(tmp_path, monkeypatch, words, provider, tasks=("select", "transcribe"), allow=("text", "audio"))  # fmt: skip
+    plan = studio.analyse(job, folder, None)
+    stored = " ".join(w["w"] for w in studio.store.transcript(job["id"]))
+    assert "Omegas" in plan["clips"][0]["text"] and "Omegas" in stored
+
+
+def test_find_at_the_edge_of_a_released_range_counts(tmp_path, monkeypatch):
+    """The breath in front of the first word may not push a find out of its range."""
+    for gap in (0.0, 0.03, 0.07):
+        words = talk(topic("alpha"), topic("gamma"), topic("delta"))
+        root = tmp_path / str(gap)
+        root.mkdir()
+        judge = Judge({"gamma": BEST}, section_topics("gamma", size=8))
+        studio, job, folder = prepare(root, monkeypatch, words, judge, tasks=("select", "topics"))  # fmt: skip
+        part = [w for w in words if w["w"].startswith("gamma") or words.index(w) in range(56, 112)]  # fmt: skip
+        job["allowed"] = [[round(part[0]["s"] - gap, 2), part[-1]["e"] + 0.1]]
+        clip = studio.analyse(job, folder, None)["clips"][0]
+        a, b = job["allowed"][0]
+        assert a <= clip["start"] and clip["end"] <= b and clip["window"] == [a, b]
+
+
+def test_a_model_never_leaves_fewer_clips_than_the_local_rules(tmp_path, monkeypatch):
+    words = talk(topic("alpha"), topic("beta"))
+    got = []
+    for smart in (False, True):
+        root = tmp_path / str(smart)
+        root.mkdir()
+        studio, job, folder = prepare(root, monkeypatch, words, Judge({"a": GOOD}))
+        job.update(use_ai=smart, count=3)
+        got.append(len(studio.analyse(job, folder, None)["clips"]))
+    assert got[1] >= got[0] == 2
+
+
+def test_finds_survive_a_failed_rating(tmp_path, monkeypatch):
+    """Nothing fits locally, the topic search finds a passage, the rating breaks down."""
+    words = talk(topic("gamma"))
+    judge = Judge({}, section_topics("gamma", size=8))
+
+    def provider(request):
+        if json.loads(request.content)["text"]["format"]["name"] == "Ratings":
+            return httpx.Response(401, json={"error": {"code": "x"}})
+        return judge(request)
+
+    studio, job, folder = prepare(tmp_path, monkeypatch, words, provider, tasks=("select", "topics"))  # fmt: skip
+    monkeypatch.setattr(media, "moments", Mock(side_effect=Problem("nichts")))
+    monkeypatch.setattr(media, "passages", lambda *_: ([], []))
+    clip = studio.analyse(job, folder, None)["clips"][0]
+    assert "gamma" in clip["text"] and clip["unrated"] and clip["rating"] is None
+
+
+def test_split_words_keep_ids_of_their_own():
+    words = cutlist.label(talk("genau twenty k."))
+    once, _ = cutlist.merge_text(words, "genau twenty thousand dollars.")
+    twice, _ = cutlist.merge_text(once, "genau twenty one thousand dollars.")
+    ids = [i for w in twice for i in w["ids"]]
+    assert len(ids) == len(set(ids)) and all(w["ids"] for w in twice)

@@ -264,11 +264,18 @@ def test_simulated_cloud_run(tmp_path, monkeypatch):
                 ending=5,
                 relevance=5,
                 clarity=5,
+                statement=5,
+                missing="",
                 duplicate_of="",
                 reason="Vollständige Aussage.",
+                grounds=[],
                 segments=["s0000000000"],
             )
             value = {"ratings": [base | {"id": c["id"]} for c in payload["candidates"]]}
+        if name == "Topics":
+            value = {"topics": []}
+        if name == "Cutplan":
+            value = {"version": 1, "candidate_id": payload["candidate_id"], "operations": []}  # fmt: skip
         if name == "Stills":
             pictures = [
                 c for c in body["input"][1]["content"] if c["type"] == "input_image"
@@ -291,7 +298,7 @@ def test_simulated_cloud_run(tmp_path, monkeypatch):
     )
     tasks = {
         t: {"provider": "openai", "model": "gpt-5.4-mini"}
-        for t in ("select", "spelling", "draft", "check", "frames")
+        for t in ("topics", "select", "refine", "spelling", "draft", "check", "frames")
     }
     studio.quick(
         "ai",
@@ -299,9 +306,11 @@ def test_simulated_cloud_run(tmp_path, monkeypatch):
         {"enabled": True, "allow": {"text": True, "image": True}, "tasks": tasks},
     )
     job, _, _ = own_clip(studio)
-    job.update(use_ai=True)
+    job.update(use_ai=True, fine_cut="auto")
     studio.render(job)
     assert job["phase"] == "preview", job.get("error")
+    assert job["search"]["coverage"] == 1.0 and job["refine"]["model"] == "gpt-5.4-mini"
+    assert job["points"] >= 90 and {s["kind"] for s in studio.store.steps(job["id"])} >= {"recognition", "topics", "evaluate", "produce", "refine", "audit"}  # fmt: skip
     assert (
         job["title"] == COPY["titles"][0]
         and job["hook"] == COPY["hook"]

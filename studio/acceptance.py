@@ -92,7 +92,9 @@ def external(command):
 def analyse(path, language, hear, cache=None, step=0.1, tag=""):
     """Everything that can be measured on the file alone."""
     sha = digest(path)
-    name = hashlib.sha256(f"{MEASURE}|{sha}|{step}|{language}|{tag}".encode()).hexdigest()[:16]
+    name = hashlib.sha256(
+        f"{MEASURE}|{sha}|{step}|{language}|{tag}".encode()
+    ).hexdigest()[:16]
     stored = cache / f"analyse-{name}.json" if cache else None
     if stored and stored.is_file():
         # Only a complete measurement is reused. A missing part is tried again.
@@ -893,7 +895,9 @@ def hook_claims(c, rule):
 
 
 def _groups(tokens, groups):
-    return [g for g in groups if not any(hearing.alike(t, x) for t in tokens for x in g)]
+    return [
+        g for g in groups if not any(hearing.alike(t, x) for t in tokens for x in g)
+    ]
 
 
 def mentions(c, rule):
@@ -963,7 +967,9 @@ def repaired(c, rule):
     ]  # fmt: skip
     times = [region[k]["s"] for k in hits]
     evidence = {"gehört": " ".join(t["t"] for t in region), "treffer": times}
-    unclear = [u for u in c.data["speech"].get("unclear") or [] if u[0] < b and u[1] > a]
+    unclear = [
+        u for u in c.data["speech"].get("unclear") or [] if u[0] < b and u[1] > a
+    ]
     if len(hits) > 1:
         return FAILED, f"„{rule['phrase']}“ wird {len(hits)}-mal angesetzt ({', '.join(f'{t:.1f} s' for t in times)}).", evidence  # fmt: skip
     if unclear:
@@ -1042,12 +1048,21 @@ def amount_sync(c, rule):
 
 
 KINDS = {
-    "hook_claims": (hook_claims, "Texterkennung im Bild, Abgleich von Zahl, Zeitbezug, Person und Ursache mit dem Ton"),
+    "hook_claims": (
+        hook_claims,
+        "Texterkennung im Bild, Abgleich von Zahl, Zeitbezug, Person und Ursache mit dem Ton",
+    ),
     "mentions": (mentions, "Spracherkennung je Passage, Texterkennung im Bild"),
     "single_start": (single_start, "Spracherkennung je Passage"),
-    "repaired": (repaired, "Spracherkennung je Passage, beide Seiten einer inneren Pause einzeln"),
+    "repaired": (
+        repaired,
+        "Spracherkennung je Passage, beide Seiten einer inneren Pause einzeln",
+    ),
     "closing": (closing, "Spracherkennung je Passage, Pegel am Dateiende"),
-    "amount_sync": (amount_sync, "Farbe der Hervorhebung je Einzelbild, Spracherkennung und Pegelanstieg"),
+    "amount_sync": (
+        amount_sync,
+        "Farbe der Hervorhebung je Einzelbild, Spracherkennung und Pegelanstieg",
+    ),
     "clean_start": (clean_start, "Pegel der Tonspur, Spracherkennung"),
     "hook": (hook, "Texterkennung im Bild, Abgleich mit dem Ton"),
     "text": (text, "Texterkennung im Bild"),

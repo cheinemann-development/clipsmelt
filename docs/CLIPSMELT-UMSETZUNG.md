@@ -79,10 +79,12 @@ Bei einem gewünschten Clip gab `media.prepare` nur den lokal Erstplatzierten zu
 - **Neue Aufgaben starten lokal.** Eine bestehende Cloud-Freigabe für die Bewertung gilt nicht für das ganze Transkript.
 - **Die technische Schneidbarkeit misst das Studio.** Ein Textmodell kann Pausen nicht hören.
 - **Gewählte Zeitbereiche ändert niemand still.** Früher konnte ein Modellvorschlag Anfang und Ende innerhalb des Fensters verschieben. Jetzt ist das nur noch ein Hinweis.
+- **Ein Neubeginn in anderen Worten wird nie allein gekürzt.** „Wir verkauften das Haus, wir verkauften das Auto“ hat dieselbe Form wie ein Versprecher. Lokal lässt sich das nicht unterscheiden, und dem Modell allein vertraut das Studio nicht.
 - **Zu kurze Vorschläge werden abgelehnt.** Vorher wurden sie mit dem folgenden Ton auf die Mindestlänge gedehnt.
 
 ## Offen
 
 - Kein Lauf gegen ein echtes Sprachmodell und kein Neuschnitt aus dem Original. Die Auswahlqualität ist damit nicht belegt
+- Der Stimmvergleich ist an 95 Paaren aus zwei Aufnahmen mit zwei Männerstimmen abgestimmt. Er kann eine Kürzung nur verhindern, nie erlauben
 - Sprecherwechsel kommen aus Bildwechseln und einem Stimmvergleich, nicht aus einer Sprechertrennung. Im Zweifel bleibt es beim Vorschlag
 - Windows-Punkte stehen in `WINDOWS.md` unter „Abnahme unter Windows“

@@ -312,12 +312,12 @@ class Store:
                 (str(path) if path else None, until, uid),
             )
 
-    def transcript(self, job, words=None, source=None):
-        """The original recognition. Written once, never changed by corrections."""
+    def transcript(self, job, words=None, source=None, renew=False):
+        """The original recognition. Corrections never change it, only a new recognition does."""
         if words is not None:
             with self.transaction():
                 self.db.execute(
-                    "insert or ignore into transcripts values(?,?,?,?)",
+                    f"insert or {'replace' if renew else 'ignore'} into transcripts values(?,?,?,?)",
                     (job, source, dump(words), time.time()),
                 )
         row = self.one("select body from transcripts where job=?", job)

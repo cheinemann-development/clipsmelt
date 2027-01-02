@@ -246,7 +246,9 @@ class Selection:
                     failures = 0
                     done.append(part)
                     report["model_topics"] = used
-                    good, bad = search.found(answer, part, sentences, low, high, windows)
+                    good, bad = search.found(
+                        answer, part, sentences, low, high, windows
+                    )
                     finds += good
                     rows += [search.row(b, "refused", b["code"], b["reason"]) for b in bad]  # fmt: skip
                     report["sections"]["done"] = len(done)
@@ -271,11 +273,29 @@ class Selection:
         if cloud:
             model = costs.catalog(self.root).models.get(self.ai.choice("select").model)
             size = int((model.max_input if model else 60_000) * 0.8) - 12_000
-        waiting = deque(
-            (p, 0)
-            for p in search.packets(body["candidates"], count=self.packet_size(), size=size)
-        )  # fmt: skip
         given, failed, failures, final = {}, {}, 0, ""
+        # A passage rated before keeps its rating, whatever other passages are asked about now.
+        choice, fresh, keys = self.ai.choice("select"), [], {}
+        scope = "" if choice.model else job.get("batch") or job["id"]
+        shape = json.dumps(providers.strict_schema(cutlist.Ratings))
+        for row in body["candidates"]:
+            uid = row["id"]
+            keys[uid] = self.ai.key(
+                "rating", choice.provider, choice.model, scope, cutlist.PROMPT, shape, body["rules"],
+                {k: v for k, v in row.items() if k != "id"}, job.get("brief_id"),
+            )  # fmt: skip
+            hit = self.ai.stored(keys[uid])
+            if hit is None:
+                fresh.append(row)
+                continue
+            self.ai.count(job, "select", True)
+            known = json.loads(hit)
+            report["model"] = known["model"]
+            # The id of another passage only meant something in its own packet.
+            given[uid] = cutlist.Rating.model_validate(known["value"] | {"id": uid, "duplicate_of": ""})  # fmt: skip
+        waiting = deque(
+            (p, 0) for p in search.packets(fresh, count=self.packet_size(), size=size)
+        )
 
         def give_up(packet, code, text):
             for row in packet:
@@ -311,6 +331,8 @@ class Selection:
             report["model"] = used
             got, missing, notes = search.answers(answer.ratings, asked)
             given.update(got)
+            for uid, rating in got.items():
+                self.ai.remember(keys[uid], json.dumps({"value": rating.model_dump(), "model": used}))  # fmt: skip
             report["notes"] += notes
             if missing and not tries:
                 waiting.appendleft(([r for r in packet if r["id"] in missing], 2))
@@ -385,7 +407,13 @@ class Selection:
                 for clip in batch:
                     clip["round"] = turn
                 given, allowed, failed, final = self.rate(
-                    job, report, batch, words, sentences, rules, len(good) + len(refused)
+                    job,
+                    report,
+                    batch,
+                    words,
+                    sentences,
+                    rules,
+                    len(good) + len(refused),
                 )
                 fine, bad, missing = cutlist.judge(
                     [cutlist.attach(c, words) for c in batch], given, allowed,
@@ -393,7 +421,9 @@ class Selection:
                 )  # fmt: skip
                 refused += bad
                 for clip in missing:
-                    code, reason = failed.get(clip["uid"], ("invalid", "Nicht bewertet."))
+                    code, reason = failed.get(
+                        clip["uid"], ("invalid", "Nicht bewertet.")
+                    )
                     unrated.append(dict(clip, code=code, reason=reason))
                 for clip in fine:
                     # A corrected border has to pass the same rules as the first one.
@@ -430,10 +460,11 @@ class Selection:
         why = unrated[0]["reason"]
         self.save(job, selection_warning=why)
         # Without a single rating the local selection of the whole batch is the better plan.
+        # Finds of the topic search follow, so that nothing already paid for is lost.
         pool = unrated if some else [
             dict(next((u for u in unrated if search.share(u, c) > 0.8), dict(c, uid=f"l{n}")), **{k: c[k] for k in ("start", "end", "words", "text")})
             for n, c in enumerate(clips, 1)
-        ]  # fmt: skip
+        ] + unrated  # fmt: skip
         for clip in sorted(pool, key=lambda c: not c.get("complete", True)) if some else pool:  # fmt: skip
             if len(chosen) >= wanted:
                 break
@@ -455,7 +486,9 @@ class Selection:
         sentences = cutlist.segments(words)
         batch = search.name([dict(c, origin="Schnittliste") for c in clips])
         with self.step(job, "evaluate"):
-            given, allowed, failed, _ = self.rate(job, report, batch, words, sentences, rules)
+            given, allowed, failed, _ = self.rate(
+                job, report, batch, words, sentences, rules
+            )
         result, rows = [], []
         for clip in batch:
             uid = clip["uid"]
@@ -467,7 +500,9 @@ class Selection:
                 rows.append(search.row(dict(kept, why=reason), "chosen", code, reason))
                 result.append(kept)
                 continue
-            score, parts = cutlist.points(rating, clip, allowed[uid], words, bool(rules))
+            score, parts = cutlist.points(
+                rating, clip, allowed[uid], words, bool(rules)
+            )
             kept = dict(
                 clip, points=score, parts=parts, why=rating.reason,
                 rating=rating.model_dump(exclude={"segments", "grounds"}),
@@ -509,9 +544,18 @@ class Selection:
             raise Problem("Länge zwischen 3 und 180 Sekunden und höchstens 10 Clips wählen.")  # fmt: skip
         if rules and not rules["low"] <= low <= high <= rules["high"]:
             raise Problem(f"Das Kampagnenprofil erlaubt {rules['low']} bis {rules['high']} Sekunden.")  # fmt: skip
-        self.save(head, low=low, high=high, count=count, search=None, selection_warning="")  # fmt: skip
+        self.replace_batch(head)
+        # The former summary stays until the new one is written, so the way back stays open.
+        self.save(head, low=low, high=high, count=count, selection_warning="")
         (self.folder(head) / "plan.json").unlink(missing_ok=True)
         self.resume(head)
+
+    def replace_batch(self, head):
+        """A new choice replaces the unfinished clips of the former one. Finished clips stay."""
+        self.discard(
+            [j for j in self.data["jobs"] if j is not head and j.get("batch") == head["id"] and j["phase"] in ("waiting", "failed")]
+        )  # fmt: skip
+        self.save(head, total=None, batch=None, position=None)
 
     def take_passages(self, job, data):
         """Passages a person picked from the report become drafts, with the objection kept visible."""
@@ -532,6 +576,7 @@ class Selection:
             clips.append(
                 cutlist.attach(
                     {"start": row["start"], "end": row["end"], "words": words[a : b + 1], "text": "", "uid": row["id"],
+                     **({"window": window} if (window := search.inside(row, head.get("allowed"))) else {}),
                      "why": "Von Hand aus dem Bericht übernommen", "doubt": row["reason"], "topic": row["topic"]},
                     words,
                 )
@@ -541,6 +586,6 @@ class Selection:
             "clips": clips, "ranker": "Von Hand gewählt",
             "ids": [head["id"], *(uuid.uuid4().hex for _ in clips[1:])],
         }  # fmt: skip
+        self.replace_batch(head)
         self.store_plan(self.folder(head), plan)
-        self.save(head, total=None)
         self.resume(head)

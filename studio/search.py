@@ -250,7 +250,7 @@ def found(answer, part, sentences, low, high, windows=None):
         if span is None:
             bad.append(dict(row, **_where(sentences, i, j), code=code, reason=note))
             continue
-        good.append(passage(sentences, *span, **row))
+        good.append(bound(passage(sentences, *span, **row), windows))
     return good, bad
 
 
@@ -261,6 +261,19 @@ def _where(sentences, i, j):
         "end": b,
         "text": " ".join(s["text"] for s in sentences[i : j + 1]),
     }
+
+
+def inside(clip, windows):
+    """The released range this passage belongs to, as a hard border for every later change."""
+    return next(([a, b] for a, b in windows or [] if a - 0.25 <= clip["start"] and clip["end"] <= b + 0.25), None)  # fmt: skip
+
+
+def bound(clip, windows):
+    """Cut the breath at both ends to the released range and remember it as a hard border."""
+    window = inside(clip, windows)
+    if not window:
+        return clip
+    return dict(clip, window=window, start=max(clip["start"], window[0]), end=min(clip["end"], window[1]))  # fmt: skip
 
 
 def limits(sentences, i, j, windows):
@@ -284,13 +297,17 @@ def limits(sentences, i, j, windows):
 def key(clip):
     """Identity by the words used, so the same passage is never sent twice."""
     ids = [i for w in clip["words"] for i in w.get("ids", [])]
-    return (ids[0], ids[-1]) if ids else (round(clip["start"], 1), round(clip["end"], 1))
+    return (
+        (ids[0], ids[-1]) if ids else (round(clip["start"], 1), round(clip["end"], 1))
+    )
 
 
 def share(a, b):
     """Overlap of two passages in relation to the shorter one."""
     common = min(a["end"], b["end"]) - max(a["start"], b["start"])
-    return max(0.0, common) / max(0.1, min(a["end"] - a["start"], b["end"] - b["start"]))
+    return max(0.0, common) / max(
+        0.1, min(a["end"] - a["start"], b["end"] - b["start"])
+    )
 
 
 def vocabulary(text):
@@ -372,8 +389,9 @@ def extended(clip, missing, sentences, low, high, windows=None):
             a += 1
     if not low <= length(sentences, a, b) <= high:
         return None
-    return passage(sentences, a, b, topic=clip.get("topic", ""), origin="Erweitert um den fehlenden Zusammenhang",
-                   parent=clip.get("uid", ""))  # fmt: skip
+    wider = passage(sentences, a, b, topic=clip.get("topic", ""), origin="Erweitert um den fehlenden Zusammenhang",
+                    parent=clip.get("uid", ""))  # fmt: skip
+    return bound(wider, windows)
 
 
 # --- local rules before any ranking ---------------------------------------------------
@@ -477,7 +495,7 @@ def trouble(exc):
 def sentence(report):
     """„1 Clip angefordert. 12 Stellen geprüft. 8 benötigen Kontext, …, 1 ausgewählt.“"""
     wanted, rows = report["wanted"], report["rows"]
-    checked = [r for r in rows if r["rated"] or r["decision"] == "refused"]
+    checked = [r for r in rows if r["rated"] or r["decision"] != "unrated"]
     parts = []
     for code, (one, several) in CODES.items():
         n = sum(r["code"] == code for r in rows if r["decision"] != "chosen")

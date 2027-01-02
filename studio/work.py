@@ -9,7 +9,6 @@ from contextlib import contextmanager, suppress
 
 from . import (
     cutlist,
-    editorial,
     findings,
     history,
     media,
@@ -317,7 +316,8 @@ class Work(Selection):
                 f"Der Ausschnitt muss {job['low']} bis {job['high']} s lang sein."
             )
         window = job.get("window")
-        if window and not (window[0] - 1e-6 <= start and end <= window[1] + 1e-6):
+        released = [window] if window else job.get("allowed") or []
+        if released and not any(a - 1e-6 <= start and end <= b + 1e-6 for a, b in released):  # fmt: skip
             raise Problem(
                 "Der Ausschnitt verlässt den im Briefing erlaubten Zeitbereich."
             )
@@ -357,9 +357,9 @@ class Work(Selection):
             or job.get("profile") == "rap"
         ):
             return edit
-        words = refine.label(edit["words"], edit.get("offset", 0.0))
-        # The id depends on the words, so an answer for other words can never fit.
-        candidate = "k" + refine.base(words)[:12]
+        refine.label(edit["words"], edit.get("offset", 0.0))
+        # The id depends on the audible words, so an answer for other words can never fit.
+        candidate = "k" + refine.base(refine.current(edit))[:12]
         label = "Cloud" if self.ai.external("refine") else "Lokale KI"
         self.progress(label + " · Feinschnitt prüfen")
         provider = self.ai.choice("refine").provider
@@ -393,7 +393,7 @@ class Work(Selection):
 
     def listen_twice(self, scene, edit, job, a, b):
         """Recognise both attempts on their own. Only what is heard twice is a repetition."""
-        words, n = edit["words"], b - a + 1
+        words, n = refine.current(edit), b - a + 1
         head = refine.head(words, a, b)
         for first, last in ((a, b), (b + 1, min(len(words) - 1, b + n))):
             start = max(0.0, words[first]["s"] - 0.15)

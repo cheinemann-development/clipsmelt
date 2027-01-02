@@ -314,12 +314,18 @@ class Router:
         )  # fmt: skip
         with self.once(cached):
             hit = self.stored(cached)
-            self.count(job, task, hit is not None)
             if hit is not None:
+                self.count(job, task, True)
                 return providers.parse(hit, schema), choice.model
             adapter = self.adapters[choice.provider]
+
+            def send():
+                # Counted here, because a request without cover is never sent.
+                self.count(job, task, False)
+                return adapter.complete(key, choice.model, model, system, text, [raw for raw, _ in images], schema, limit)  # fmt: skip
+
             reply, uid = self.book(
-                lambda: adapter.complete(key, choice.model, model, system, text, [raw for raw, _ in images], schema, limit),
+                send,
                 costs.price(model, tokens=bound, output=limit),
                 lambda u: costs.price(model, tokens=u["input"], cached=u["cached"], output=u["output"]),
                 task=task, choice=choice, spec=spec, job=job,
@@ -352,13 +358,18 @@ class Router:
         )
         with self.once(cached):
             hit = self.stored(cached)
-            self.count(job, "transcribe", hit is not None)
             if hit is not None:
+                self.count(job, "transcribe", True)
                 return json.loads(hit), choice.model
-            reply, uid = self.book(
-                lambda: self.adapters[choice.provider].transcribe(
+
+            def send():
+                self.count(job, "transcribe", False)
+                return self.adapters[choice.provider].transcribe(
                     key, choice.model, audio, seconds, [language] if language else [], list(terms)
-                ),
+                )  # fmt: skip
+
+            reply, uid = self.book(
+                send,
                 # Encoders add a little silence and billing may round up to the next second.
                 costs.price(model, seconds=seconds + 2),
                 lambda u: costs.price(model, seconds=u["seconds"]),
@@ -473,7 +484,12 @@ class Router:
 
     def estimate(self, clips, minutes, *, talk=0.0, candidates=0, fine=True):
         """`minutes` of sound that is sent, `talk` minutes of transcript that are searched."""
-        amount = {"minute": minutes, "talk": talk, "candidate": candidates, "clip": clips}
+        amount = {
+            "minute": minutes,
+            "talk": talk,
+            "candidate": candidates,
+            "clip": clips,
+        }
         return sum(
             u["micro"] * amount[u["per"]]
             for task, u in self.units().items()

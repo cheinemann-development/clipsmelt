@@ -1,14 +1,12 @@
 """Fine cut: a model names words, local rules decide. Pure logic first, then decoded media."""
 
 import json
-from unittest.mock import Mock
 
 import numpy as np
 import pytest
 
 from . import claims, findings, hearing, media, polish, providers, refine, rework
 from .accounts import Problem
-from .test_cloud import answer
 from .test_speech import said
 
 CANDIDATE = "k0"
@@ -62,8 +60,11 @@ def rest(edit, entry):
         ("yes it's definitely over 0.4 it's definitely over ten thousand per person", 1, 3, True, "yes it's definitely over ten thousand per person"),
         # A corrected ending and a start that begins again in other words.
         ("we sort every file format, 0.3 file formats, folders and so on", 3, 4, True, "we sort every file formats, folders and so on"),
-        ("When I started out there, when I was nine my aunt moved in", 0, 4, True, "when I was nine my aunt moved in"),
         ("and the the thing is clear", 1, 1, True, "and the thing is clear"),
+        # Other words after the same beginning: the first half may say something of its own.
+        ("When I started out there, when I was nine my aunt moved in", 0, 4, False, None),
+        ("we sold the house, we sold the car and moved", 0, 3, False, None),
+        ("I met with John, I met with Paul later", 0, 3, False, None),
         # A real correction is the statement. Nothing of it goes on its own.
         ("it costs ten, sorry, twelve dollars a month", 2, 3, False, None),
         ("we need ten thousand actually twelve thousand dollars", 2, 4, False, None),
@@ -105,7 +106,9 @@ def test_invalid_operations_are_refused_with_a_reason(change, why):
     op = operation(edit, "remove_restart", 3, 5)
     change(op, edit)
     entries, refused = run(edit, op)
-    assert not entries and why in refused[0]["why"] and refused[0]["operation"]["reason"]
+    assert (
+        not entries and why in refused[0]["why"] and refused[0]["operation"]["reason"]
+    )
 
 
 def test_foreign_plan_overlap_and_broken_answer():
@@ -147,7 +150,9 @@ def test_speaker_estimate_risk_and_inaudible_places_stay_proposals():
     entries, _ = run(edit, operation(edit, "remove_restart", 3, 5), confirm=lambda a, b: asked.append((a, b)) or [])  # fmt: skip
     assert entries[0]["clear"] and asked == [(3, 5)]
     # Sound without a caption inside the place may be a reaction.
-    edit = scene("the team spends over ten thousand 0.9 over ten thousand dollars a month")
+    edit = scene(
+        "the team spends over ten thousand 0.9 over ten thousand dollars a month"
+    )
     gap = (edit["words"][5]["e"], edit["words"][6]["s"])
     edit["heard"].append([gap[0] + 0.25, gap[1] - 0.15])
     edit["heard"].sort()
@@ -160,11 +165,14 @@ def test_reaction_is_protected_and_fillers_are_told_apart():
     place = next(i for i, w in enumerate(edit["words"]) if w["w"] == "Wow!")
     _, refused = run(edit, operation(edit, "remove_filler", place, place, []))
     assert "geschützte Reaktion" in refused[0]["why"]
-    assert refine.uid(edit["words"][place]) in refine.payload(edit, "k0", {})["protected"]
+    assert (
+        refine.uid(edit["words"][place]) in refine.payload(edit, "k0", {})["protected"]
+    )
     for text, n, clear in (
         ("so we uh started early", 2, True),
         ("we built, like, a studio", 2, True),
         ("people like you matter", 1, False),
+        ("does that work? mhm we tried it", 3, False),
         ("we really built a studio", 1, False),
     ):
         edit = scene(text)
@@ -181,8 +189,17 @@ def test_fragment_needs_a_sign_in_text_and_sound():
     edit["words"][3]["s"] += 0.9
     edit["words"][3]["e"] += 0.9
     assert not run(edit, op)[0][0]["clear"], "spoken out completely"
-    edit = scene("we use seven structures here")
-    assert not run(edit, operation(edit, "remove_fragment", 2, 2))[0][0]["clear"]
+    for text, n in (("we use seven structures here", 2), ("we flew to Tokyo", 2), ("made for forty people", 1), ("it is in India", 2)):  # fmt: skip
+        edit = scene(text)
+        entry = run(edit, operation(edit, "remove_fragment", n, n))[0][0]
+        assert not entry["clear"], "two whole words that begin alike"
+    # Written like a fragment, but the sound runs on without any break.
+    edit = scene("we use stru- structures here")
+    plan = refine.Cutplan.model_validate({"version": 1, "candidate_id": CANDIDATE, "operations": [operation(edit, "remove_fragment", 2, 2)]})  # fmt: skip
+    entry = refine.check(plan, edit, CANDIDATE, db=np.full(600, -18.0), level=-18.0)[0][
+        0
+    ]
+    assert "kein Abbruch" in " ".join(entry["hold"])
 
 
 def test_pause_is_cut_only_when_it_is_silent_and_no_reaction():
@@ -194,7 +211,9 @@ def test_pause_is_cut_only_when_it_is_silent_and_no_reaction():
 
     edit, op = pause("we stopped there. 1.8 Then we started again")
     entry = run(edit, op)[0][0]
-    assert entry["clear"] and entry["kind"] == "pause" and "stopped" in rest(edit, entry)
+    assert (
+        entry["clear"] and entry["kind"] == "pause" and "stopped" in rest(edit, entry)
+    )
     left = (entry["start"] - edit["words"][2]["e"]) + (edit["words"][3]["s"] - entry["end"])  # fmt: skip
     assert left == pytest.approx(0.45, abs=0.02), "a natural breath stays"
     edit, op = pause("four million a month. 1.8 Wow! 0.4 How many people")
@@ -213,7 +232,9 @@ def test_one_list_with_local_suggestions_and_the_minimum_length():
     text = "the team spends over ten thousand over ten thousand dollars a month and uh that is it"
     edit = scene(text)
     db, _ = level_of(edit)
-    edit["cuts"] = rework.suggest(edit["words"], edit["duration"], edit["heard"], 1, auto=True)
+    edit["cuts"] = rework.suggest(
+        edit["words"], edit["duration"], edit["heard"], 1, auto=True
+    )
     assert len(edit["cuts"]) == 1 and not edit["cuts"][0]["applied"], "offered locally"
     filler = next(i for i, w in enumerate(edit["words"]) if w["w"] == "uh")
     ops = operation(edit, "remove_restart", 3, 5), operation(edit, "remove_filler", filler, filler, [])  # fmt: skip
@@ -227,10 +248,86 @@ def test_one_list_with_local_suggestions_and_the_minimum_length():
     size = rework.length(dict(edit, cuts=done))
     short = refine.merge(edit, [dict(e) for e in entries], low=size + 0.1, auto=True)
     assert [c["applied"] for c in short] == [True, False] and "kürzer als" in short[1]["hold"][0]  # fmt: skip
-    # Applying the same answer once more changes nothing.
+    # Applying the same answer once more changes nothing. A new check does not see them again.
     edit["cuts"] = done
+    assert len(refine.payload(edit, "k0", {})["words"]) == len(edit["words"]) - 4
+    assert "veraltete" in run(edit, ops[0])[1][0]["why"]
     again = refine.merge(edit, [dict(e) for e in entries], low=1, auto=True)
     assert [(c["start"], c["end"], c["applied"]) for c in again] == [(c["start"], c["end"], c["applied"]) for c in done]  # fmt: skip
+
+
+def test_both_attempts_of_one_repetition_can_never_go():
+    """The local rule keeps the first attempt, a model the second. Only one of both is cut."""
+    text = "we hire over ten people a month, ten people a month and it grows"
+    for person in (True, False):
+        edit = scene(text)
+        edit["cuts"] = rework.suggest(edit["words"], edit["duration"], edit["heard"], 1)
+        local = edit["cuts"][0]
+        assert local["start"] > edit["words"][6]["s"], "the limit belongs to the first attempt"  # fmt: skip
+        if person:
+            assert refine.decide(edit, local["id"], "accept", 1)
+        op = operation(edit, "remove_restart", 3, 6)
+        entries, refused = run(edit, op)
+        edit["cuts"] = refine.merge(edit, entries, low=1, auto=True)
+        kept = " ".join(w["w"] for w in refine.current(edit))
+        assert kept.count("people a month") == 1, (person, kept)
+        assert refused if person else len(edit["cuts"]) == 1
+    # By hand neither: the second choice names the first one.
+    edit = scene(text)
+    edit["cuts"] = rework.suggest(edit["words"], edit["duration"], edit["heard"], 1)
+    other = dict(edit["cuts"][0], id="b", start=edit["words"][3]["s"], end=edit["words"][6]["e"],
+                 evidence=[refine.uid(w) for w in edit["words"][7:11]])  # fmt: skip
+    edit["cuts"].append(other)
+    refine.decide(edit, edit["cuts"][0]["id"], "accept", 1)
+    with pytest.raises(Problem, match="andere Anlauf"):
+        refine.decide(edit, "b", "accept", 1)
+
+
+def test_two_of_three_attempts_may_go_and_other_findings_stay():
+    """The last attempt is kept by both cuts, so they do not exclude each other."""
+    edit = scene("and then we and then we and then we started the whole thing again")
+    edit["cuts"] = rework.suggest(edit["words"], edit["duration"], edit["heard"], 1)
+    repeats = [c for c in edit["cuts"] if c["kind"] == "repeat"]
+    assert len(repeats) == 2 and all(c["applied"] for c in repeats)
+    assert not any(refine.partner(repeats, c, edit["words"]) for c in repeats)
+    assert " ".join(w["w"] for w in refine.current(edit)).count("and then we") == 1
+    # One is already gone: the next one is still one of three, so a person decides.
+    repeats[1]["applied"] = False
+    edit["cuts"] = [repeats[0]]
+    live = [refine.uid(w) for w in refine.current(edit)]
+    op = {"kind": "remove_restart", "first_word_id": live[0], "last_word_id": live[2], "keep_evidence": live[3:6], "reason": "r", "risks": []}  # fmt: skip
+    entries, _ = run(edit, op)
+    assert not entries[0]["clear"] and "Dreimal" in " ".join(entries[0]["hold"])
+    # A proposal inside the closing question leaves the warning about this question alone.
+    edit = scene(
+        "we built it all in one year. 0.4 So can I ask you about the the next round?"
+    )
+    db, _ = level_of(edit)
+    ending = media.closing_cut(db, edit["words"], edit["duration"])
+    edit["cuts"] = [ending]
+    n = next(i for i, w in enumerate(edit["words"]) if w["w"] == "the")
+    entries, _ = run(edit, operation(edit, "remove_restart", n, n))
+    assert ending["id"] in {
+        c["id"] for c in refine.merge(edit, entries, low=1, auto=False)
+    }
+
+
+def test_wider_proposal_of_a_model_stays_valid_after_an_unrelated_edit():
+    edit = scene(
+        "we started the company uh we started the company in one room that year"
+    )
+    edit["cuts"] = rework.suggest(edit["words"], edit["duration"], edit["heard"], 1, auto=False)  # fmt: skip
+    op = operation(edit, "remove_restart", 0, 4)
+    entries, refused = run(edit, op)
+    edit["cuts"] = refine.merge(edit, entries, low=1, auto=True)
+    plan = refine.Cutplan.model_validate({"version": 1, "candidate_id": "k0", "operations": [op]})  # fmt: skip
+    refine.record(
+        edit, plan, entries, refused, mode="auto", model="m", provider="local"
+    )
+    cut = edit["cuts"][0]
+    assert cut["applied"] and cut["by"] == "Lokal und KI" and cut["text"].endswith("uh")
+    edit["words"][-1]["w"] = "summer"
+    assert refine.refresh(edit) == 0 and not edit["cuts"][0].get("stale")
 
 
 def test_decisions_of_a_person_survive_and_old_proposals_go():
@@ -239,7 +336,9 @@ def test_decisions_of_a_person_survive_and_old_proposals_go():
     entries, refused = run(edit, op)
     edit["cuts"] = refine.merge(edit, entries, low=1, auto=True)
     plan = refine.Cutplan.model_validate({"version": 1, "candidate_id": "k0", "operations": [op]})  # fmt: skip
-    refine.record(edit, plan, entries, refused, mode="auto", model="m", provider="local")
+    refine.record(
+        edit, plan, entries, refused, mode="auto", model="m", provider="local"
+    )
     cut = edit["cuts"][0]
     assert refine.decide(edit, cut["id"], "decline", 1) is True and not cut["applied"]
     # Checked again by a model: what was declined stays declined.
@@ -271,7 +370,9 @@ def test_payload_holds_words_times_and_signs_only():
     edit = scene("over ten thousand 1.4 over ten thousand dollars", turns=[2.0])
     edit["words"][1]["p"] = 0.2
     data = refine.payload(edit, "k0", {"language": "en", "id": "geheim"}, {"before": "davor", "after": "danach"})  # fmt: skip
-    assert [w[3] for w in data["words"]][:2] == ["over", "ten"] and len(data["pauses"]) == 1
+    assert [w[3] for w in data["words"]][:2] == ["over", "ten"] and len(
+        data["pauses"]
+    ) == 1
     assert data["unsure"] == [refine.uid(edit["words"][1])] and len(data["turns"]) == 1
     assert "geheim" not in json.dumps(data) and data["before"] == "davor"
     ids = [w[0] for w in data["words"]]
@@ -297,7 +398,9 @@ def test_break_inside_one_word_uncovers_the_second_start():
     assert [w["w"] for w in fixed] == [w for w, _, _ in truth] and not unclear
     # A reading that loses the neighbours proves nothing, the place stays open.
     fixed, unclear = hearing.deepen(words, db, -18.0, 4.5, lambda a, b: [])
-    assert [w["w"] for w in fixed] == [w["w"] for w in words] and unclear == [[1.75, 3.3]]
+    assert [w["w"] for w in fixed] == [w["w"] for w in words] and unclear == [
+        [1.75, 3.3]
+    ]
     # Ordinary long words without a break are left alone.
     assert hearing.breaks(words, np.full(450, -18.0), -18.0) == []
 
@@ -319,6 +422,13 @@ def test_split_figures_are_one_amount():
         ("What did you do?", None, None),
         ("Das war schwer. Darf ich dich etwas fragen?", "Darf ich dich etwas fragen?", True),
         ("We won the match. Next question. How", "Next question. How", True),
+        # No full stop was recognised in front of the question.
+        ("we won the match and so 0.7 Can I ask you a question?", "Can I ask you a question?", True),
+        ("we won the match and so on Can I ask you a question?", "Can I ask you a question?", True),
+        ("we never knew why they can ask for more", None, None),
+        # A pause inside a question does not cut it in half, a late tag is no question.
+        ("That was the end. So what would you 0.7 tell your younger self?", "So what would you tell your younger self?", False),
+        ("We built it and it works, 0.7 right?", None, None),
     ],
 )  # fmt: skip
 def test_new_question_at_the_end_and_a_rhetorical_one(text, found, sure):
@@ -357,7 +467,9 @@ def test_highlight_of_an_amount_is_measured_against_the_sound():
     spoken = [{"w": w, "s": s, "e": s + 0.3} for w, s in (("definitely", 3.0), ("over", 3.4), ("$10,000", 3.8), ("per", 4.5))]  # fmt: skip
 
     def shown(shift):
-        return [dict(w, s=w["s"] + (shift if w["w"] == "$10,000" else 0)) for w in spoken]
+        return [
+            dict(w, s=w["s"] + (shift if w["w"] == "$10,000" else 0)) for w in spoken
+        ]
 
     def sync(words):
         lines = [(w["s"], w["e"], w["w"].upper()) for w in words]

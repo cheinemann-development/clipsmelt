@@ -399,6 +399,9 @@ class Flow(Work):
     def chosen_cuts(self, job, edit, ids):
         if not isinstance(ids, list) or not {c["id"] for c in edit["cuts"]} >= set(ids):
             raise Problem("Schnittvorschlag nicht mehr aktuell.")
+        picked = [c for c in edit["cuts"] if c["id"] in ids]
+        if any(refine.partner(picked, c, edit["words"]) for c in picked):
+            raise Problem("Beide Anläufe derselben Wiederholung sind gewählt. Einen davon behalten.")  # fmt: skip
         for cut in edit["cuts"]:
             chosen = cut["id"] in ids
             if chosen != cut["applied"]:

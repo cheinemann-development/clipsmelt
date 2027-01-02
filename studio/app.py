@@ -37,7 +37,6 @@ from . import (
     media,
     polish,
     quality,
-    refine,
     rework,
     search,
     seen,
@@ -544,9 +543,10 @@ class Studio(Flow):
             updates.setdefault("hook_rejected", None)
         if job.get("audit_required"):
             self.progress("Gerenderte MP4 prüfen")
-            updates["audit"] = quality.audit(
-                folder / name, dict(job, hook=text), self.root
-            )
+            with self.step(job, "audit", "Einstieg gerendert"):
+                updates["audit"] = quality.audit(
+                    folder / name, dict(job, hook=text), self.root
+                )
         fingerprint = digest(folder / name)
         if updates.get("audit"):
             updates["audit"].update(
@@ -660,7 +660,7 @@ class Studio(Flow):
                 spans = media.spans(job, length) or [(0.0, length)]
                 words = self.second_hearing(job, folder, words, spans, not timed)
             clips = [cutlist.attach(c, words) for c in clips]
-            self.store.transcript(job["id"], words, job.get("source_ref"))
+            self.store.transcript(job["id"], words, job.get("source_ref"), renew=not known)  # fmt: skip
             self.save(job, heard_as=dict({k: transcript[k] for k in ("model", "mode", "fallback") if k in transcript}, of=self.heard_as(job)))  # fmt: skip
             smart = job.get("use_ai") and not job["demo"]
             if smart and timed:
@@ -668,11 +668,19 @@ class Studio(Flow):
             elif smart:
                 clips, ranker = self.choose_passages(job, words, clips, ranker, transcript, info)  # fmt: skip
             elif not job["demo"]:
-                self.local_report(job, clips, transcript, "timed" if timed else "auto")
+                report = self.local_report(job, clips, transcript, "timed" if timed else "auto")  # fmt: skip
+                if not clips:
+                    raise search.NothingFound(
+                        f"{report['sentence']} Länge, Ausschlüsse und Untertitel prüfen oder mit anderen Grenzen suchen."
+                    )
             if smart and not whole:
                 fresh = self.second_hearing(job, folder, words, [(c["start"], c["end"]) for c in clips])  # fmt: skip
                 if fresh is not words:
                     clips = [cutlist.attach(c, fresh) for c in clips]
+                    # Paid once. A later recut and a further search use the same words.
+                    self.store.transcript(job["id"], fresh, job.get("source_ref"), renew=True)  # fmt: skip
+        if not clips:
+            raise Problem("Keine Sprache in dieser Aufnahme erkannt. Tonspur oder Untertitel prüfen.")  # fmt: skip
         ids = [job["id"], *(uuid.uuid4().hex for _ in clips[1:])]
         plan = {
             "transcript": {
@@ -769,10 +777,14 @@ class Studio(Flow):
                 "campaign demo low high language tags exclude rules brief_id logo source_confirmed"
                 " is_20vc profile whisper rights use_ai auto_voice auto_hook speaker_zoom cache count"
                 " source_id voice_source voice_error auto source_name created source_ref source_sha ai_cap local_only"
-                " auto_fix auto_cut fine_cut notice_room"
+                " auto_fix auto_cut fine_cut notice_room allowed"
             ).split()
             batch = []
             with self.lock:
+                for item in self.data["jobs"]:
+                    # Left over from an earlier choice of passages of the same order.
+                    if item.get("batch") == job["id"] and item["id"] not in plan["ids"] and item["phase"] in ("waiting", "rendering"):  # fmt: skip
+                        item.update(phase="failed", resumable=False, error="Diese Stelle wurde durch eine neue Auswahl ersetzt.")  # fmt: skip
                 for index, uid in enumerate(plan["ids"], 1):
                     item = next((j for j in self.data["jobs"] if j["id"] == uid), None)
                     if item is None:
@@ -855,8 +867,12 @@ class Studio(Flow):
             raise Problem(str(exc)) from None
         except search.NothingFound as exc:
             # The report is stored. The recording stays for a choice by hand or other limits.
+            own = job.get("only_for_search", not job.get("keep_until"))
             until = max(job.get("keep_until") or 0, time.time() + 86400)
-            self.save(job, phase="failed", error=str(exc), resumable=False, keep_until=until)  # fmt: skip
+            self.save(
+                job, phase="failed", error=str(exc), resumable=False, keep_until=until,
+                only_for_search=own,
+            )  # fmt: skip
             raise
         except Exception as exc:
             # Missing models or a broken connection can be solved, wrong settings cannot.
@@ -882,6 +898,9 @@ class Studio(Flow):
             self.running = None
             self.cancelled.discard(job["id"])
             (source_folder / "campaign.png").unlink(missing_ok=True)
+            if job.get("only_for_search") and job["phase"] == "preview":
+                # The copy was only kept because the first search found nothing.
+                self.save(job, keep_until=None, only_for_search=None)
             if not keep_source:
                 for name in ("vocals.wav", "plan.json"):
                     (source_folder / name).unlink(missing_ok=True)

@@ -505,7 +505,10 @@ def proposed(studio, monkeypatch, *phrases):
         for phrase in phrases:
             want = [hearing.key(w) for w in phrase.split()]
             n = len(want)
-            i = next(i for i in range(len(names)) if names[i : i + n] == want == names[i + n : i + 2 * n])  # fmt: skip
+            i = next((i for i in range(len(names)) if names[i : i + n] == want == names[i + n : i + 2 * n]), None)  # fmt: skip
+            if i is None:
+                # Already cut: the model only sees the words that are still audible.
+                continue
             operations.append(
                 {"kind": "remove_restart", "first_word_id": rows[i][0], "last_word_id": rows[i + n - 1][0],
                  "keep_evidence": [r[0] for r in rows[i + n : i + 2 * n]], "reason": "Der zweite Anlauf ist vollständig.", "risks": []}
@@ -1341,6 +1344,40 @@ def test_second_recognition_adds_only_what_is_heard(tmp_path, monkeypatch):
         tmp_path / "still.mp4", first_pass(quiet), calm, 8.0, job
     )
     assert added == [] and note == {}
+
+
+@pytest.mark.parametrize(
+    ("question", "sure"),
+    [("Can I ask you something?", True), ("Was it worth it?", False)],
+)
+def test_new_question_at_the_end_is_cut_before_its_first_sound(tmp_path, monkeypatch, question, sure):  # fmt: skip
+    """The clip closes on the finished answer. A question that may be rhetorical is offered only."""
+    sounds = script(f"we built it in one year. 0.6 {question}", start=0.5)
+    (tmp_path / "in").mkdir()
+    record(tmp_path / "in", sounds, 7)
+    patch(monkeypatch, Ear(sounds))
+    job = {
+        "demo": False,
+        "profile": "speech",
+        "low": 2,
+        "language": "en",
+        "auto_cut": True,
+    }
+    clip = {"start": 0.0, "end": 6.0, "words": first_pass(sounds)}
+    made = media.begin(tmp_path / "in", tmp_path, job, clip)
+    cut = next(c for c in made["cuts"] if c["kind"] == "end")
+    assert cut["applied"] is sure and cut["text"] == question and ("rhetorisch" in cut["reason"]) is not sure  # fmt: skip
+    last = next(s for s in sounds if s[0] == "year.")
+    first = sounds[sounds.index(last) + 1]
+    assert last[2] <= cut["start"] <= first[1], "neither the answer nor the question is touched"  # fmt: skip
+    parts = rework.parts_of(rework.plan(dict(made, cuts=[dict(cut, applied=True)])))
+    media.timeline(tmp_path / "scene.mp4", tmp_path / "out.mp4", parts, 0)
+    heard = [i for i, _a, _b in pitches(tmp_path / "out.mp4")]
+    assert heard == [s[3] for s in sounds if s[3] <= last[3]]
+    # Too short without it: the cut is taken back instead of filling up with silence.
+    job["low"] = 5
+    made = media.begin(tmp_path / "in", tmp_path, job, clip)
+    assert not any(c["applied"] for c in made["cuts"])
 
 
 def test_song_is_neither_completed_nor_shortened(tmp_path, monkeypatch):

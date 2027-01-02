@@ -61,6 +61,8 @@ REACTIONS = {
     "wow", "whoa", "ha", "haha", "hahaha", "oh", "ooh", "ah", "jesus", "god", "amazing", "incredible", "crazy", "really",
     "what", "krass", "wahnsinn", "echt", "unglaublich", "ach",
 }  # fmt: skip
+# „mhm“ and „hm“ may be an answer. These never are.
+EMPTY = {"uh", "um", "äh", "ähm", "eh"}
 SOFT = {"like", "you", "know", "halt", "sozusagen", "quasi", "basically"}
 PHRASES = {"like", "you know", "halt", "sozusagen", "quasi", "basically"}
 SORRY = {"sorry", "actually", "correction", "rather", "wait", "korrektur", "vielmehr", "quatsch", "moment", "nein", "no"}  # fmt: skip
@@ -116,8 +118,14 @@ def reaction(words, i):
     return bool(re.search(r"[!?]$", words[i]["w"])) or min(before, after) >= 0.25
 
 
+def current(edit):
+    """The words that are still audible. What an applied cut removed is neither shown nor counted."""
+    gone = rework.active_cuts(edit)
+    return [w for w in edit["words"] if not any(a <= (w["s"] + w["e"]) / 2 <= b for a, b in gone)]  # fmt: skip
+
+
 def payload(edit, candidate, job, context=None):
-    words = edit["words"]
+    words = current(edit)
     turns = edit.get("turns") or []
     return {
         "version": SCHEMA,
@@ -174,7 +182,7 @@ def head(words, a, b):
     return first[:n]
 
 
-def restart(words, a, b):
+def restart(words, a, b, before=None):
     """Doubts about removing words a..b as a first attempt. Empty means clearly redundant."""
     gone, rest = words[a : b + 1], _sentence(words, b + 1)
     first, second = _tokens(gone), _tokens(rest)
@@ -185,13 +193,18 @@ def restart(words, a, b):
     tail = first[same:]
     if re.search(r"[.!?…]$", gone[-1]["w"]):
         doubts.append("Der erste Anlauf ist ein abgeschlossener Satz.")
-    if tail and (same < 2 or len(tail) > 3):
+    if tail and same < 2:
         doubts.append("Der zweite Anlauf wiederholt den ersten nicht erkennbar.")
+    elif tail:
+        # „we sold the house, we sold the car“ looks exactly like a new start in other
+        # words. Only a person hears whether the first half says something of its own.
+        doubts.append(f"Der erste Anlauf sagt mit „{' '.join(tail)}“ etwas, das danach fehlt.")  # fmt: skip
     if not tail and len(second) <= same:
         doubts.append("Die Wiederholung führt den Satz nicht weiter und kann Betonung sein.")  # fmt: skip
     if not tail and len(first) == 1 and first[0] not in hearing.SMALL:
         doubts.append("Ein einzelnes wiederholtes Wort kann Betonung sein.")
-    earlier = _tokens(words[max(0, a - len(gone) - 2) : a])
+    # Also an attempt that is already cut counts: three of them are rarely a slip.
+    earlier = _tokens(words[max(0, a - len(gone) - 2) : a] if before is None else before)  # fmt: skip
     if not tail and len(first) > 1 and earlier[-len(first) :] == first:
         doubts.append("Dreimal dieselbe Wendung ist eher Absicht als ein Versprecher.")
     near = {rework.plain(w["w"]) for w in [*gone, *rest[:2]]}
@@ -233,9 +246,11 @@ def lost(gone, rest):
 
 def fillers(words, a, b):
     bare = [rework.plain(w["w"]) for w in words[a : b + 1]]
-    if all(t in hearing.HESITATIONS for t in bare):
+    if all(t in EMPTY for t in bare):
         return []
-    if not all(t in hearing.HESITATIONS or t in SOFT for t in bare):
+    if any(t in hearing.HESITATIONS - EMPTY for t in bare):
+        return ["Das kann eine Zustimmung oder Antwort sein."]
+    if not all(t in EMPTY or t in SOFT for t in bare):
         return ["Das sind nicht nur Füllwörter."]
     # „like“ and „you know“ can carry meaning. Set off by a comma or a break they do not.
     phrase = " ".join(t for t in bare if t in SOFT)
@@ -251,20 +266,26 @@ def fillers(words, a, b):
 
 
 def fragment(words, a, b, db=None, level=None):
-    """A word that breaks off. Needs a sign in the text and in the sound."""
+    """A word that breaks off. Needs a sign in the text and in the sound.
+
+    „to Tokyo“ and „for forty“ begin alike as well, so the same letters alone prove nothing.
+    """
     if b > a or b + 1 >= len(words):
         return ["Ein Wortrest ist ein einzelnes, abgebrochenes Wort."]
     core, following = rework.plain(words[a]["w"]), rework.plain(words[b + 1]["w"])
     written = bool(re.search(r"[-–—…]$", words[a]["w"]))
-    begins = len(core) >= 2 and following.startswith(core) and following != core
-    if not (written or begins):
-        return ["Im Text ist kein abgebrochenes Wort zu erkennen."]
+    begins = bool(core) and following.startswith(core) and following != core
+    if not (written and begins):
+        return ["Im Text ist kein eindeutig abgebrochenes Wort zu erkennen."]
     if claims.protected(words[a]["w"]):
         return ["Der Wortrest kann eine Zahl oder Einschränkung sein."]
     if db is None or level is None:
         return ["Ohne Tonmessung fehlt der akustische Beleg."]
     if words[a]["e"] - words[a]["s"] > max(0.45, 0.09 * len(following)):
         return ["Das Wort klingt vollständig ausgesprochen."]
+    edge = db[max(0, round((words[a]["e"] - 0.06) / hearing.STEP)) : round((words[b + 1]["s"] + 0.06) / hearing.STEP) + 1]  # fmt: skip
+    if not len(edge) or float(edge.min()) > level - 8:
+        return ["Im Ton ist hinter dem Wortrest kein Abbruch zu messen."]
     return []
 
 
@@ -286,7 +307,10 @@ def silence(words, gap, db, level, heard):
 
 def check(plan, edit, candidate, *, db=None, level=None, sound=None, confirm=None):
     """Validate every operation. Returns (entries for the cut list, refused operations)."""
-    words, turns = edit["words"], edit.get("turns")
+    words, turns = current(edit), edit.get("turns")
+    gone = rework.active_cuts(edit)
+    said = edit["words"]
+    full = {uid(w): i for i, w in enumerate(said)}
     place = {uid(w): i for i, w in enumerate(words)}
     pause = {g["id"]: g for g in gaps(words)}
     heard = edit.get("heard") or []
@@ -352,7 +376,7 @@ def check(plan, edit, candidate, *, db=None, level=None, sound=None, confirm=Non
                 words[b + 1]["s"] - rework.MARGIN if b + 1 < len(words) else words[b]["e"] + 0.05
             )  # fmt: skip
             doubts = (
-                restart(words, a, b) if op.kind == "remove_restart"
+                restart(words, a, b, said[max(0, full[uid(words[a])] - (b - a) - 3) : full[uid(words[a])]]) if op.kind == "remove_restart"
                 else fillers(words, a, b) if op.kind == "remove_filler"
                 else fragment(words, a, b, db, level)
             )  # fmt: skip
@@ -363,6 +387,9 @@ def check(plan, edit, candidate, *, db=None, level=None, sound=None, confirm=Non
             continue
         if any(x < end and start < y for x, y in taken):
             refuse(op, "Überschneidet sich mit einer anderen Operation.")
+            continue
+        if any(x < end and start < y for x, y in gone):
+            refuse(op, "An dieser Stelle ist bereits etwas gekürzt.")
             continue
         after = b + 1 if not silent and b + 1 < len(words) else b
         span = words[a : after + 1]
@@ -436,7 +463,10 @@ def joint(words, a, b, start, end, db, level):
 
 def identity(cut):
     """A decision belongs to the words it removes, not to the entry of one run."""
-    return (cut["kind"], *(cut.get("span") or [round(cut["start"], 1), round(cut["end"], 1)]))
+    return (
+        cut["kind"],
+        *(cut.get("span") or [round(cut["start"], 1), round(cut["end"], 1)]),
+    )
 
 
 def name(cuts, words):
@@ -444,10 +474,35 @@ def name(cuts, words):
     for cut in cuts:
         if cut.get("span") or cut["kind"] == "pause":
             continue
-        inside = [w for w in words if cut["start"] <= (w["s"] + w["e"]) / 2 <= cut["end"]]
+        inside = [
+            w for w in words if cut["start"] <= (w["s"] + w["e"]) / 2 <= cut["end"]
+        ]
         if inside:
             cut["span"] = [uid(inside[0]), uid(inside[-1])]
     return cuts
+
+
+def partner(cuts, entry, words):
+    """The other way to shorten the same repetition. Both together would lose the phrase.
+
+    Each of the two removes what the other one keeps. Of three attempts two may go: there
+    the last one stays, and only one cut of the pair touches what the other keeps.
+    """
+    at = {uid(w): (w["s"] + w["e"]) / 2 for w in words if w.get("ids")}
+
+    def kept(one, two):
+        # Cuts of earlier versions do not name what they keep. The careful reading counts.
+        known = one.get("evidence")
+        return not known or any(two["start"] <= at[i] <= two["end"] for i in known if i in at)  # fmt: skip
+
+    def paired(other):
+        return (
+            other is not entry and other["kind"] == entry["kind"] == "repeat"
+            and (other.get("evidence") or entry.get("evidence"))
+            and kept(entry, other) and kept(other, entry)
+        )  # fmt: skip
+
+    return next((c for c in cuts if paired(c)), None)
 
 
 def merge(edit, entries, *, low, auto):
@@ -459,16 +514,22 @@ def merge(edit, entries, *, low, auto):
     cuts = name([dict(c) for c in edit["cuts"]], edit["words"])
     order = {"repeat": 0, "fragment": 1, "filler": 2, "pause": 3}
     for entry in sorted(entries, key=lambda e: (order[e["kind"]], e["start"])):
-        hits = [c for c in cuts if c["start"] < entry["end"] and entry["start"] < c["end"]]  # fmt: skip
-        if len(hits) > 1:
+        twin = partner(cuts, entry, edit["words"])
+        if twin and (twin["applied"] or twin.get("declined") or twin.get("manual")):
             continue
+        hits = [c for c in cuts if c is not twin and c["start"] < entry["end"] and entry["start"] < c["end"]]  # fmt: skip
+        if len(hits) > 1 or (twin and (hits or not entry["clear"])):
+            # An uncertain proposal never pushes out a local one for the same repetition.
+            continue
+        if twin:
+            cuts.remove(twin)
         if hits:
             old = hits[0]
             common = min(old["end"], entry["end"]) - max(old["start"], entry["start"])
             if old["applied"] or old.get("declined") or old.get("manual") or common < 0.6 * (old["end"] - old["start"]):  # fmt: skip
                 continue
             old.update(
-                {k: entry[k] for k in ("start", "end", "reason", "clear", "op", "span", "evidence", "hold")},
+                {k: entry[k] for k in ("start", "end", "text", "reason", "clear", "op", "span", "evidence", "hold")},
                 by="Lokal und KI",
             )  # fmt: skip
             entry = old
@@ -539,6 +600,9 @@ def decide(edit, uid_, state, low):
     if cut is None or state not in ("accept", "decline", "reset"):
         return None
     before = cut["applied"]
+    twin = partner([c for c in edit["cuts"] if c["applied"]], cut, edit["words"])
+    if state == "accept" and twin:
+        raise rework.Problem("Der andere Anlauf ist bereits entfernt. Zuerst diese Kürzung zurücknehmen.")  # fmt: skip
     cut["applied"] = state == "accept"
     cut["declined"] = state == "decline"
     cut["manual"] = state != "reset"

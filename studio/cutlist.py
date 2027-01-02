@@ -25,18 +25,25 @@ def label(words):
 
 def attach(clip, words):
     """Text, neighbourhood and permitted window of one passage."""
-    chosen = {i for w in clip["words"] for i in w.get("ids", [])}
-    places = [n for n, w in enumerate(words) if chosen & set(w["ids"])]
+    # A word the second recognition split carries the id of its origin in front of a dash.
+    chosen = {i.split("-")[0] for w in clip["words"] for i in w.get("ids", [])}
+    places = [
+        n for n, w in enumerate(words) if any(i.split("-")[0] in chosen for i in w["ids"])
+    ]  # fmt: skip
     first, last = (places[0], places[-1] + 1) if places else (0, 0)
     # Everything in between belongs to the passage, also a word without an own id.
     picked = words[first:last]
+    start, end = (picked[0]["s"], picked[-1]["e"]) if picked else (0.0, 0.0)
+    # Only what is really said next to it. Other marked ranges may be minutes away.
+    before = [w["w"] for w in words[max(0, first - 45) : first] if start - w["e"] < 45]
+    after = [w["w"] for w in words[last : last + 45] if w["s"] - end < 45]
     result = dict(
         clip,
         words=picked,
         text=" ".join(w["w"] for w in picked),
         context={
-            "before": " ".join(w["w"] for w in words[max(0, first - 45) : first]),
-            "after": " ".join(w["w"] for w in words[last : last + 45]),
+            "before": " ".join(before),
+            "after": " ".join(after),
         },
     )
     if "label" in clip:
@@ -160,7 +167,9 @@ def payload(clips, words, rules, sentences=None):
     sentences = segments(words) if sentences is None else sentences
     for n, clip in enumerate(clips, 1):
         uid = clip.get("uid") or f"c{n}"
-        low, high = clip.get("window") or (clip["start"] - AROUND, clip["end"] + AROUND)
+        low, high = clip["start"] - AROUND, clip["end"] + AROUND
+        if clip.get("window"):
+            low, high = max(low, clip["window"][0]), min(high, clip["window"][1])
         near = [
             s
             for s in sentences
@@ -321,27 +330,30 @@ def judge(
 
 def choose(good, limit):
     """The best different passages in a stable order. Returns (chosen by time, left out)."""
-    from .media import similar
+    from .media import non_overlapping, similar
 
-    chosen, left = [], []
+    best, left = [], []
     for clip in sorted(good, key=lambda c: (-c["points"], c["start"], c["uid"])):
         twin = next(
-            (c for c in chosen if c["uid"] == (clip.get("rating") or {}).get("duplicate_of")), None
-        ) or next((c for c in chosen if similar(c, clip) > 0.75), None)  # fmt: skip
+            (c for c in best if c["uid"] == (clip.get("rating") or {}).get("duplicate_of")), None
+        ) or next((c for c in best if similar(c, clip) > 0.75), None)  # fmt: skip
         if twin:
             left.append(
                 dict(clip, code="duplicate", reason=f"Sagt fast dasselbe wie ab {twin['start']:.0f} s")
             )  # fmt: skip
-        elif any(c["start"] < clip["end"] and clip["start"] < c["end"] for c in chosen):
-            left.append(
-                dict(clip, code="overlap", reason="Überschneidet sich mit einer besseren Passage")
-            )  # fmt: skip
-        elif len(chosen) >= limit:
-            left.append(
-                dict(clip, code="surplus", reason="Mehr gute Passagen als gewünschte Clips")
-            )  # fmt: skip
         else:
-            chosen.append(clip)
+            best.append(clip)
+    # The fullest batch first, then the highest sum. For one clip that is simply the best one.
+    picked = non_overlapping([dict(start=c["start"], end=c["end"], score=c["points"], uid=c["uid"]) for c in best], limit)  # fmt: skip
+    names = {c["uid"] for c in picked}
+    chosen = [c for c in best if c["uid"] in names]
+    for clip in best:
+        if clip["uid"] in names:
+            continue
+        if any(c["start"] < clip["end"] and clip["start"] < c["end"] for c in chosen):
+            left.append(dict(clip, code="overlap", reason="Überschneidet sich mit einer besseren Passage"))  # fmt: skip
+        else:
+            left.append(dict(clip, code="surplus", reason="Mehr gute Passagen als gewünschte Clips"))  # fmt: skip
     return sorted(chosen, key=lambda c: c["start"]), left
 
 
@@ -378,6 +390,18 @@ def merge_text(words, heard):
     ):
         return [dict(w) for w in words], 0
     result, changed = [], 0
+    taken = {i for w in words for i in w.get("ids", [])}
+
+    def fresh_id(ids):
+        """An id of its own that still names the word of the first recognition."""
+        if not ids:
+            return []
+        n, root = 1, ids[-1].split("-")[0]
+        while f"{root}-{n}" in taken:
+            n += 1
+        taken.add(f"{root}-{n}")
+        return [f"{root}-{n}"]
+
     for tag, a, b, c, d in SequenceMatcher(
         None, old, new, autojunk=False
     ).get_opcodes():
@@ -396,7 +420,7 @@ def merge_text(words, heard):
             for n, token in enumerate(fresh[c:d]):
                 result.append(
                     {"w": token, "s": round(start + n * size, 3), "e": round(start + (n + 1) * size, 3),
-                     "ids": ids if n == 0 else [], "heard": said if n == 0 else "", "estimated": True}
+                     "ids": ids if n == 0 else fresh_id(ids), "heard": said if n == 0 else "", "estimated": True}
                 )  # fmt: skip
             changed += 1
     return result, changed

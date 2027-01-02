@@ -135,7 +135,9 @@ def relations(text):
                     "value": item["value"],
                     "raw": item["raw"],
                     "relation": _relation(tokens, i, j),
-                    "noun": "" if closed or noun in PLAIN or not noun.isalpha() else noun,
+                    "noun": ""
+                    if closed or noun in PLAIN or not noun.isalpha()
+                    else noun,
                 }
             )
     return found

@@ -122,7 +122,7 @@ def calm(db, level, t, depth=6.0):
 
 
 def voice(sound, a, b):
-    """Pitch in Hz and the spread of energy over the speech bands of one short passage."""
+    """How the energy of one short passage spreads over the speech bands."""
     part = sound[int(a * RATE) : int(b * RATE)]
     size, hop = int(0.04 * RATE), int(0.02 * RATE)
     if len(part) < 4 * size:
@@ -132,39 +132,30 @@ def voice(sound, a, b):
     frames = frames[energy > max(0.3 * float(np.percentile(energy, 90)), 1e-4)]
     if len(frames) < 4:
         return None
-    frames = frames * np.hanning(size)
-    spectrum = np.abs(np.fft.rfft(frames, 2 * size)) ** 2
-    near = np.fft.irfft(spectrum)[:, :size]
-    low, high = RATE // 380, RATE // 65
-    lag = near[:, low:high].argmax(1) + low
-    clear = near[np.arange(len(near)), lag] / (near[:, 0] + 1e-12) > 0.35
-    pitch = float(np.median(RATE / lag[clear])) if clear.sum() >= 4 else None
+    spectrum = np.abs(np.fft.rfft(frames * np.hanning(size), 2 * size)) ** 2
     edges = np.geomspace(150, 6500, 21) * 2 * size / RATE
-    bands = np.array(
-        [
-            spectrum[:, int(x) : max(int(x) + 1, int(y))].sum()
-            for x, y in zip(edges, edges[1:], strict=False)
-        ]
-    )
-    bands = np.log10(bands + 1e-9)
-    return pitch, bands - bands.mean()
+    bands = [
+        spectrum[:, int(x) : max(int(x) + 1, int(y))].sum()
+        for x, y in zip(edges, edges[1:], strict=False)
+    ]
+    bands = np.log10(np.array(bands) + 1e-9)
+    return bands - bands.mean()
 
 
 def same_voice(sound, one, two):
-    """True or False when two passages clearly have the same or another speaker, else None."""
+    """True or False when two passages seem to have the same or another speaker, else None.
+
+    Calibrated on two men in two recordings, 45 pairs of one voice and 50 of two: above
+    0.82 no pair of two voices was found, below 0.55 no pair of one. The pitch told
+    nothing. This only ever withholds an automatic cut, it never proves who is speaking.
+    """
     first, second = voice(sound, *one), voice(sound, *two)
-    if not first or not second:
+    if first is None or second is None:
         return None
-    alike = float(np.corrcoef(first[1], second[1])[0, 1])
-    if first[0] and second[0]:
-        apart = abs(np.log2(first[0] / second[0]))
-        # A doubled or halved pitch is a slip of the measurement, not another person.
-        apart = min(apart, abs(apart - 1))
-        if apart > 0.5 or (apart > 0.3 and alike < 0.8):
-            return False
-        if apart < 0.2 and alike > 0.85:
-            return True
-    return None if alike > 0.6 else False
+    alike = float(np.corrcoef(first, second)[0, 1])
+    if alike > 0.82:
+        return True
+    return False if alike < 0.6 else None
 
 
 def audible(path):
@@ -618,7 +609,10 @@ def compare(spoken, lines, words=None, ignore=()):
         )
     shown_words = tokens(words) if words else None
     targets = (
-        [(w["s"], w["e"], w["t"], 0.5 if w["t"][0].isdigit() else 0.6, 0.6) for w in shown_words]
+        [
+            (w["s"], w["e"], w["t"], 0.5 if w["t"][0].isdigit() else 0.6, 0.6)
+            for w in shown_words
+        ]
         if shown_words
         else [(a, b, t, 1.5, 0.7) for a, b, toks in shown for t in toks]
     )

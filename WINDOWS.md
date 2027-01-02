@@ -64,7 +64,7 @@ Aus 1 werden null Punkte, aus 5 der volle Wert. Jeder Teilwert nennt einen Satz 
 
 Ohne Bewertung ausgewählte Clips tragen den offenen Punkt **Ohne KI-Bewertung ausgewählt**. Eine ausdrücklich abgelehnte Stelle kommt auf diesem Weg nicht zurück.
 
-**Mit markierten Zeitbereichen** bleiben Reihenfolge, Versatz und Grenzen, wie du sie gewählt hast. Der Rest der Aufnahme wird weder erkannt noch gesendet. Zweifelt die KI, steht das als offener Punkt am Clip. Einen besseren Anfang oder ein besseres Ende zeigt sie nur als Vorschlag.
+**Mit markierten Zeitbereichen** bleiben Reihenfolge, Versatz und Grenzen, wie du sie gewählt hast. Der Rest der Aufnahme wird weder erkannt noch durchsucht. Zweifelt die KI, steht das als offener Punkt am Clip. Einen besseren Anfang oder ein besseres Ende zeigt sie nur als Vorschlag.
 
 **Nur freigegebene Passagen.** Erlaubt ein Briefing ausdrücklich nur die genannten Zeitbereiche, setzt das Profil **Nur die Zeitbereiche aus dem Briefing sind freigegeben**. Dann sucht auch die Automatik nur dort. Bitte nach jedem Import prüfen.
 
@@ -80,9 +80,9 @@ Im Schnittplatz und für jeden fertigen Clip unter **Schnitt** gibt es drei Eins
 
 Das Modell nennt nur Wort-Nummern, nie Zeiten oder neue Wörter. Ob gekürzt wird, entscheidet das Studio lokal:
 
-- **Automatisch möglich** sind Füllwörter wie „uh“, abgebrochene Wörter mit akustischem Beleg, stille Pausen ohne Reaktion und ein Anlauf, der unmittelbar danach vollständig neu beginnt. Ein wiederholter Betrag nur dann, wenn Einschränkung, Zeitraum und Bezug in der zweiten Fassung erhalten sind.
+- **Automatisch möglich** sind Füllwörter wie „uh“, abgebrochene Wörter mit akustischem Beleg, stille Pausen ohne Reaktion und ein Anlauf, der unmittelbar danach in denselben Worten oder mit berichtigter Endung neu beginnt und weitergeht. Ein wiederholter Betrag nur dann, wenn Einschränkung, Zeitraum und Bezug in der zweiten Fassung erhalten sind.
 - **Immer geschützt** sind Zwischenrufe wie „Wow!“, Verneinungen, Einschränkungen wie „over“ oder „close to“, echte Korrekturen wie „ten, sorry, twelve“, Betonungen und gleiche Zahlen in zwei eigenen Aussagen.
-- **Nur Vorschlag** bleibt alles mit möglichem Sprecherwechsel, geschätzten Wortzeiten, hörbaren Stellen ohne Untertitel oder einem Anschluss mitten in der Sprache. Stammt ein Anlauf aus der zweiten Erkennung, hört das lokale Whisper beide Stellen einzeln nach. Ohne Bestätigung bleibt die Stelle zum Anhören offen.
+- **Nur Vorschlag** bleibt ein Neubeginn in anderen Worten, etwa „Seit ich denken kann, seit ich neun war“. Er sieht für das Studio genauso aus wie zwei eigene Aussagen. Dasselbe gilt bei möglichem Sprecherwechsel, geschätzten Wortzeiten, hörbaren Stellen ohne Untertitel oder einem Anschluss mitten in der Sprache. Von zwei gleichen Anläufen lässt sich immer nur einer entfernen. Stammt ein Anlauf aus der zweiten Erkennung, hört das lokale Whisper beide Stellen einzeln nach. Ohne Bestätigung bleibt die Stelle zum Anhören offen.
 - **Mindestlänge.** Eine Kürzung, die den Clip zu kurz macht, wird zurückgenommen. Aufgefüllt wird nie.
 
 Jede Stelle zeigt Grund, Status und Dauer davor und danach. **Original anhören** und **Gekürzt anhören** spielen sie mit kurzem Vor- und Nachlauf ohne neues Rendern. **Übernehmen**, **Ablehnen** und **Rückgängig** gelten einzeln. Abgelehntes bleibt abgelehnt, auch nach einer neuen Prüfung. Ändern sich Untertitel, verfallen offene Vorschläge zu diesen Wörtern. Jede Fassung speichert Modell, Schema und Vorgabe.
