@@ -21,7 +21,17 @@ from fastapi import HTTPException
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from . import accounts as remote
-from . import briefing, evidence, findings, ledger, media, polish, rework, sources
+from . import (
+    briefing,
+    evidence,
+    findings,
+    ledger,
+    media,
+    polish,
+    refine,
+    rework,
+    sources,
+)
 from .accounts import Problem
 from .work import Stop, Work  # noqa: F401 - part of the public surface
 
@@ -285,6 +295,8 @@ class Flow(Work):
                 if re.search(r"\d", w["w"]) and w.get("p", 1) < 0.5
             ],
             "suggestions": edit["cuts"],
+            "refine": refine.summary(edit),
+            "scene_file": edit.get("scene_file", "scene.mp4"),
             "shots": edit.get("shots", []),
             "scene": edit["duration"],
             "framed": [list(s) for s in (edit.get("auto") or {}).get("segments", [])],
@@ -356,6 +368,10 @@ class Flow(Work):
                     for c in edit["cuts"]
                 ):
                     edit["cuts"].append(dict(item, clear=False))
+        # Proposals for words that are no longer there are outdated.
+        gone = refine.refresh(edit)
+        if gone:
+            self.log(job, "edit", f"{gone} veraltete Schnittvorschläge entfernt.")
         self.rerender(job, edit, reason="Untertitel geändert")
 
     def keep_confidence(self, words, previous):
@@ -383,8 +399,16 @@ class Flow(Work):
     def chosen_cuts(self, job, edit, ids):
         if not isinstance(ids, list) or not {c["id"] for c in edit["cuts"]} >= set(ids):
             raise Problem("Schnittvorschlag nicht mehr aktuell.")
+        picked = [c for c in edit["cuts"] if c["id"] in ids]
+        if any(refine.partner(picked, c, edit["words"]) for c in picked):
+            raise Problem("Beide Anläufe derselben Wiederholung sind gewählt. Einen davon behalten.")  # fmt: skip
         for cut in edit["cuts"]:
-            cut["applied"] = cut["id"] in ids
+            chosen = cut["id"] in ids
+            if chosen != cut["applied"]:
+                # A decision by hand outlives every later check by a model.
+                cut.update(manual=True, declined=not chosen)
+                cut.pop("stale", None)
+            cut["applied"] = chosen
         if rework.length(edit) < job["low"]:
             raise Problem(f"Der Clip wäre kürzer als {job['low']} s.")
         return edit

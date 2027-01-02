@@ -296,6 +296,16 @@ def _tokens(words):
     return out
 
 
+def inflected(token, other):
+    """„format“ said again as „formats“: a corrected ending, not another word."""
+    other = other[0] if other else ""
+    short, long = sorted((token, other), key=len)
+    return (
+        len(short) >= 4 and short[0].isalpha()
+        and 0 < len(long) - len(short) <= 2 and long.startswith(short)
+    )  # fmt: skip
+
+
 def _amount(token):
     return token.startswith("#") and float(token[1:]) >= 100
 
@@ -315,7 +325,10 @@ def repetitions(words, turns=()):
             first = [t for _, t, _ in tokens[i : i + n]]
             for gap in range(4):
                 j = i + n + gap
-                if [t for _, t, _ in tokens[j : j + n]] != first:
+                again = [t for _, t, _ in tokens[j : j + n]]
+                if again != first and not (
+                    n > 1 and again[:-1] == first[:-1] and inflected(first[-1], again[-1:])
+                ):  # fmt: skip
                     continue
                 between = [t for _, t, _ in tokens[i + n : j]]
                 a, b = tokens[i][0], tokens[j][0]
@@ -368,6 +381,7 @@ def repetitions(words, turns=()):
                 and not keep_first
                 and not turn
                 and not unsure
+                and tokens[j + n - 1][1] == first[-1]
             )
             phrase = " ".join(w["w"] for w in words[a : last + 1])
             reason = f"„{phrase}“ wird zweimal angesetzt."
@@ -377,12 +391,93 @@ def repetitions(words, turns=()):
                 reason += " Dazwischen wechselt der Sprecher."
             if unsure:
                 reason += " Ein Anlauf stammt aus der zweiten Erkennung."
-            result.append(_entry("repeat", max(0, start), end, phrase, reason, clear))
+            entry = _entry("repeat", max(0, start), end, phrase, reason, clear)
+            stays = words[a : last + 1] if keep_first else words[b : final + 1]
+            entry["evidence"] = [w["ids"][0] for w in stays if w.get("ids")]
+            result.append(entry)
         i = j
     return result
 
 
 OPENERS = {"and", "but", "so", "because", "or", "und", "aber", "also", "weil", "oder"}
+# Somebody announces a question. What follows belongs to the next subject.
+ASKING = re.compile(
+    r"^(?:(?:so|and|but|okay|ok|now|well|alright|great|also|und|aber|gut) )*"
+    r"(?:(?:can|could|may) i (?:just |quickly )?ask|let me ask|i (?:want|wanted) to ask|i(?:'d| would) (?:like|love) to ask"
+    r"|(?:my |the |one |a )?(?:next|last|final|other) question|(?:can|darf|kann) ich (?:\w+ ){0,3}fragen"
+    r"|ich (?:möchte|wollte|würde) (?:\w+ ){0,3}fragen|(?:meine |die )?(?:nächste|letzte) frage)"
+)
+OPENING = re.compile(
+    r"(?:(?:so|and|but|okay|ok|now|well|also|und|aber) )*"
+    r"(?:what|how|why|who|when|where|which|do|does|did|is|are|was|were|can|could|would|will|have|has"
+    r"|was|wie|warum|wer|wann|wo|welche[rs]?|ist|sind|hast|hat|kann|kannst|könn\w+|würd\w+) "
+)
+# „…, right?“ closes a statement. It does not ask anything new.
+TAGS = {"right", "yeah", "okay", "ok", "huh", "no", "oder", "ne", "gell", "richtig"}
+
+
+def sentence_spans(tokens):
+    """[(first, last)] of the sentences in a list of caption words."""
+    spans, first = [], 0
+    for i, token in enumerate(tokens):
+        if re.search(r"[.!?…][\"'“”»)]*$", token) or i + 1 == len(tokens):
+            spans.append((first, i))
+            first = i + 1
+    return spans
+
+
+def asks(tokens):
+    """Whether these words are a question or announce one. A tag behind a statement is none."""
+    bare = [plain(t) for t in tokens]
+    if ASKING.match(" ".join(t for t in bare if t)):
+        return True
+    ends = bool(tokens) and "?" in tokens[-1]
+    return ends and not (bare[-1] in TAGS and len(bare) > 1)
+
+
+def tail_question(words, turns=()):
+    """A question at the very end that nobody answers any more. None without one.
+
+    `sure`: somebody announces it, or another speaker asks it. A closing question without
+    such a sign may be rhetorical, so a person decides.
+    """
+    tokens = [w["w"] for w in words]
+    spans = []
+    for a, b in sentence_spans(tokens):
+        # A recogniser often leaves out the full stop. A clear break or an announced
+        # question behind it starts a new sentence all the same.
+        for i in range(a + 1, b + 1):
+            gap = words[i]["s"] - words[i - 1]["e"]
+            rest = " ".join(plain(t) for t in tokens[i : b + 1] if plain(t))
+            announced = (gap >= 0.2 or tokens[i][:1].isupper()) and b - i < 14 and ASKING.match(rest)  # fmt: skip
+            # A pause inside a question does not begin another one: „what would you … tell him?“
+            if announced or gap >= 0.6 and OPENING.match(rest):
+                spans.append((a, i - 1))
+                a = i
+        spans.append((a, b))
+    k = len(spans)
+    # The first words of an unfinished sentence behind a question belong to it.
+    if k > 1 and not re.search(r"[.!?…]", tokens[-1]):
+        a, b = spans[-1]
+        if b - a < 4 and not asks(tokens[a : b + 1]) and asks(tokens[spans[-2][0] : a]):
+            k -= 1
+    first = k
+    while first and asks(tokens[spans[first - 1][0] : spans[first - 1][1] + 1]):
+        first -= 1
+    if first == k or not first:
+        return None
+    at = spans[first][0]
+    said = [
+        " ".join(plain(t) for t in tokens[a : b + 1] if plain(t))
+        for a, b in spans[first:k]
+    ]
+    turn = any(words[at - 1]["e"] - 0.2 <= t <= words[at]["s"] + 0.2 for t in turns)
+    return {
+        "at": at,
+        "s": words[at]["s"],
+        "sure": turn or any(ASKING.match(t) for t in said),
+        "text": " ".join(tokens[at:]),
+    }
 
 
 def lead_in(words, begin=0.0, low=0.0, duration=0.0):

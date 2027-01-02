@@ -182,6 +182,17 @@ class Budget:
         )
         return row["total"]
 
+    def free(self, job=None):
+        """What may still be reserved for this order, by the limit and by its own cap."""
+        limit = self.limit()
+        if not limit:
+            return 0
+        left = limit["micro"] - self.used(period_of(limit["period"]))
+        cap = (job or {}).get("ai_cap")
+        if cap is not None:
+            left = min(left, cap - self.used(batch=job.get("batch") or job.get("id")))
+        return max(0, left)
+
     def reserve(self, amount, *, task, provider, model, prices, job=None, attempt=1):
         """Atomic across threads: the check and the booking share one write transaction."""
         limit = self.limit()

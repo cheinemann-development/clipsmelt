@@ -11,6 +11,7 @@ import pytest
 from . import (
     accounts,
     briefing,
+    cutlist,
     disclosure,
     editorial,
     evidence,
@@ -19,6 +20,7 @@ from . import (
     media,
     ocr,
     rework,
+    search,
     store,
 )
 from .accounts import Problem
@@ -792,9 +794,16 @@ def test_rule_mode_runs_from_folder_to_submission(release, tmp_path, monkeypatch
         "summary": "Gut.",
     }
 
-    def model(system, *_args, **_kw):
+    def model(system, payload, *_args, **_kw):
         if "changes" in system:
             return '{"changes":{}}', "m"
+        if system == search.TOPICS:
+            return '{"topics":[]}', "m"
+        if system == cutlist.PROMPT:
+            # Without a rating the clip would wait for a person.
+            good = dict(use=True, standalone=True, faithful=True, missing="", opening=4, ending=4, relevance=4, clarity=4,
+                        statement=4, duplicate_of="", reason="Vollständig.", grounds=[], segments=[])  # fmt: skip
+            return json.dumps({"ratings": [good | {"id": c["id"]} for c in payload["candidates"]]}), "m"  # fmt: skip
         return json.dumps(copy if "Kurzvideo-Redakteur" in system else verdict), "m"
 
     monkeypatch.setattr(editorial, "inference", model)

@@ -62,6 +62,9 @@ def strict_schema(model):
             for k, v in node.items()
             if k not in ("default", "title", "pattern", "format", "properties", "$defs")
         }
+        if "const" in out:
+            # A fixed value as a choice of one, which every provider understands.
+            out["enum"] = [out.pop("const")]
         for key in ("properties", "$defs"):
             if key in node:
                 out[key] = {name: clean(v) for name, v in node[key].items()}

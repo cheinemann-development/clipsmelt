@@ -8,7 +8,7 @@ Die lokale Oberfläche erstellt aus einer freigegebenen Quelle eine Vorschau. Di
 |---|---|
 | **Übersicht** | Offene Aufgaben nach Dringlichkeit, Auftragsliste, nächste Termine |
 | **Kampagnen** | Eignung für den eigenen Kanal mit Begründung, geschätzter Ertrag, Betriebsart |
-| **Schnittplatz** | Briefing, Schnittliste, Quelle. Rechts steht, welche Passagen gewählt oder ausgelassen wurden und warum |
+| **Schnittplatz** | Briefing, Schnittliste, Quelle. Rechts steht der Suchbericht: was geprüft, bewertet, abgelehnt und gewählt wurde und warum |
 | **Prüfbereich** | Befunde mit Zeitmarke, Untertitel, Schnitt, Bildausschnitt, Text und Freigabe |
 | **Veröffentlichungen** | Termine, Status, Einreichung, Nachweise, Entscheidung, Vergütung und Verlauf |
 | **Auswertung** | Handarbeit je Clip, Annahmequote, Beträge und Titelvergleich |
@@ -28,6 +28,66 @@ Die lokale Oberfläche erstellt aus einer freigegebenen Quelle eine Vorschau. Di
 - **Texterkennung.** Das Studio liest jeden eingebrannten Untertitel und den Einstieg aus der fertigen MP4 zurück. Schlecht lesbare Stellen werden gemeldet. Die Erkennung läuft lokal.
 - **Werbehinweis.** Eine Pause zählt nur, wenn sie im geschnittenen Ton zu hören ist. Eine Lücke im Transkript reicht nicht. Wurde in der Szene keine Stimme erkannt, entscheidet der gemessene Pegel. Ohne Pause hält das Studio das erste Bild kurz an, damit das Gespräch erst nach der Ansage beginnt. Reicht die erlaubte Länge auch dafür nicht, zeigt der Prüfbereich die Überlagerung mit genauer Zeit und der Regelbetrieb gibt den Clip nicht frei. Die Lage der Ansage wird im fertigen Ton nachgemessen.
 - **Einstieg.** Nennt ein vorgeschlagener Einstieg einen Betrag ohne die gesprochene Einschränkung, mit gegenteiliger Einschränkung, mit falschem Zeitraum oder mit falschem oder fehlendem Bezug, bleibt der belegte lokale Einstieg. Einschränkung, Zeitraum und Bezug müssen zur selben Nennung des Betrags gehören. Der verworfene Vorschlag steht als Hinweis in der Liste. Ein von Hand gesetzter Einstieg bleibt immer stehen, ein Widerspruch zum Ton wird angezeigt.
+
+## Automatische Suche über die ganze Aufnahme
+
+Ohne markierte Zeitbereiche sucht das Studio die stärkste belegbare Geschichte selbst. Eine leere und eine abgeschaltete Schnittliste führen auf denselben Weg.
+
+1. **Transkript lesen.** Die Aufnahme wird einmal erkannt oder kommt aus SRT, VTT oder Cache. Lange Gespräche teilt das Studio an Pausen und neuen Fragen in Abschnitte von 3 bis 5 Minuten mit 30 Sekunden Anschluss auf beiden Seiten.
+2. **Themen suchen.** Das Modell der Aufgabe **Themen in der Aufnahme suchen** nennt je Abschnitt abgeschlossene Aussagen, immer über vorhandene Sätze. Zeiten berechnet das Studio aus den erkannten Wörtern. Erfundene oder vertauschte Sätze werden mit Grund verworfen. Die lokale Vorauswahl bleibt und wird ergänzt.
+3. **Bewerten.** Je nach gewünschter Zahl werden deutlich mehr Stellen verglichen: 10 für einen Clip, 15 für drei, 25 für fünf, 50 für zehn. Zuerst zählen feste Regeln wie Freigabe, Länge einschließlich Werbeansage und Sperrbegriffe. Danach die Zulassung: verständlich, vollständig, ohne verlorene Einschränkung. Erst dann folgt die Rangfolge.
+4. **Weitersuchen.** Reicht die erste Runde nicht, ergänzt das Studio gezielt eine fehlende Frage oder Antwort und prüft danach andere Themen. Nach drei Runden oder der doppelten Zahl an Stellen ist Schluss. Dieselbe Stelle wird nie zweimal gesendet.
+
+| Teilwert | Punkte | Woher |
+|---|---:|---|
+| Verständlich ohne Vorwissen | 25 | Modell, 1 bis 5 |
+| Auflösung und Schluss | 20 | Modell, 1 bis 5 |
+| Einstieg | 15 | Modell, 1 bis 5 |
+| Konkrete oder emotionale Aussage | 15 | Modell, 1 bis 5 |
+| Bezug zur Kampagne | 15 | Modell, 1 bis 5. Entfällt bei eigenen Videos, die übrigen Werte füllen dann 100 |
+| Technisch sauber schneidbar | 10 | Lokal gemessen: Pausen an beiden Rändern, unsichere Wörter |
+
+Aus 1 werden null Punkte, aus 5 der volle Wert. Jeder Teilwert nennt einen Satz als Beleg. Die Punkte beschreiben die redaktionelle Qualität, keine erwartete Reichweite. Bei Gleichstand gewinnt die frühere Stelle.
+
+**Weniger Clips als gewünscht.** Gibt es von zehn gewünschten nur drei gute Stellen, entstehen drei Vorschauen. Nichts wird mit ähnlichen Varianten aufgefüllt.
+
+**Leeres Ergebnis.** Der Bericht wird vor dem Abbruch gespeichert, Aufnahme und Transkript bleiben einen Tag erhalten. Im Schnittplatz steht jede Stelle mit Grund. Ein Klick auf die Zeit spielt sie ab. **Trotzdem als Entwurf übernehmen** schneidet sie mit sichtbarem Einwand, **Erneut suchen** verwendet andere Längen. Bezahlte Antworten werden dabei wiederverwendet.
+
+| Grund im Bericht | Was hilft |
+|---|---|
+| benötigt Kontext | Höchstlänge erhöhen oder die Stelle mit **Anfang und Ende** erweitern |
+| verletzt die Längenvorgabe | Grenzen ändern. Die Länge zählt samt Werbeansage |
+| ohne Freigabe nicht bewertet | Unter **KI & Kosten** Text freigeben, Schlüssel und Modell prüfen |
+| wegen des Ausgabenlimits nicht bewertet | Limit oder Höchstbetrag des Auftrags erhöhen |
+| wegen Zeitüberschreitung nicht bewertet | Später erneut suchen. Der Betrag bleibt bis zur Klärung reserviert |
+| ohne auswertbare Antwort | Anderes Modell wählen. Nichts davon wurde übernommen |
+
+Ohne Bewertung ausgewählte Clips tragen den offenen Punkt **Ohne KI-Bewertung ausgewählt**. Eine ausdrücklich abgelehnte Stelle kommt auf diesem Weg nicht zurück.
+
+**Mit markierten Zeitbereichen** bleiben Reihenfolge, Versatz und Grenzen, wie du sie gewählt hast. Der Rest der Aufnahme wird weder erkannt noch durchsucht. Zweifelt die KI, steht das als offener Punkt am Clip. Einen besseren Anfang oder ein besseres Ende zeigt sie nur als Vorschlag.
+
+**Nur freigegebene Passagen.** Erlaubt ein Briefing ausdrücklich nur die genannten Zeitbereiche, setzt das Profil **Nur die Zeitbereiche aus dem Briefing sind freigegeben**. Dann sucht auch die Automatik nur dort. Bitte nach jedem Import prüfen.
+
+## Feinschnitt
+
+Im Schnittplatz und für jeden fertigen Clip unter **Schnitt** gibt es drei Einstellungen.
+
+| Einstellung | Wirkung |
+|---|---|
+| **Aus** | Keine KI. Im Schnittplatz wird nichts gekürzt, lokale Funde bleiben Vorschläge |
+| **Vorschläge prüfen** | Das Modell schlägt Kürzungen vor, angewandt wird nichts |
+| **Sichere Kürzungen automatisch** | Nur belegbar überflüssige Stellen werden gekürzt, alles andere bleibt Vorschlag |
+
+Das Modell nennt nur Wort-Nummern, nie Zeiten oder neue Wörter. Ob gekürzt wird, entscheidet das Studio lokal:
+
+- **Automatisch möglich** sind Füllwörter wie „uh“, abgebrochene Wörter mit akustischem Beleg, stille Pausen ohne Reaktion und ein Anlauf, der unmittelbar danach in denselben Worten oder mit berichtigter Endung neu beginnt und weitergeht. Ein wiederholter Betrag nur dann, wenn Einschränkung, Zeitraum und Bezug in der zweiten Fassung erhalten sind.
+- **Immer geschützt** sind Zwischenrufe wie „Wow!“, Verneinungen, Einschränkungen wie „over“ oder „close to“, echte Korrekturen wie „ten, sorry, twelve“, Betonungen und gleiche Zahlen in zwei eigenen Aussagen.
+- **Nur Vorschlag** bleibt ein Neubeginn in anderen Worten, etwa „Seit ich denken kann, seit ich neun war“. Er sieht für das Studio genauso aus wie zwei eigene Aussagen. Dasselbe gilt bei möglichem Sprecherwechsel, geschätzten Wortzeiten, hörbaren Stellen ohne Untertitel oder einem Anschluss mitten in der Sprache. Von zwei gleichen Anläufen lässt sich immer nur einer entfernen. Stammt ein Anlauf aus der zweiten Erkennung, hört das lokale Whisper beide Stellen einzeln nach. Ohne Bestätigung bleibt die Stelle zum Anhören offen.
+- **Mindestlänge.** Eine Kürzung, die den Clip zu kurz macht, wird zurückgenommen. Aufgefüllt wird nie.
+
+Jede Stelle zeigt Grund, Status und Dauer davor und danach. **Original anhören** und **Gekürzt anhören** spielen sie mit kurzem Vor- und Nachlauf ohne neues Rendern. **Übernehmen**, **Ablehnen** und **Rückgängig** gelten einzeln. Abgelehntes bleibt abgelehnt, auch nach einer neuen Prüfung. Ändern sich Untertitel, verfallen offene Vorschläge zu diesen Wörtern. Jede Fassung speichert Modell, Schema und Vorgabe.
+
+Musik und Rap werden nie gekürzt. Aufträge aus früheren Versionen behalten ihre Einstellung.
 
 ## Freigeben, planen und pausieren
 
@@ -57,16 +117,24 @@ Nach Installation und Update ist die Cloud aus. Alle Schritte funktionieren loka
 | Aufgabe | Was gesendet wird |
 |---|---|
 | Briefing auslesen | Text des Briefings |
-| Passagen bewerten | Transkript der Ausschnitte mit Umfeld |
+| Themen in der Aufnahme suchen | **Transkript der ganzen Aufnahme** in Abschnitten und die Inhaltsregeln. Nur ohne markierte Zeitbereiche |
+| Passagen bewerten | Transkript von 10 bis 100 möglichen Ausschnitten mit Umfeld |
+| Feinschnitt prüfen | Wörter des Ausschnitts mit Nummer und Zeit, Pausen, unsichere Stellen, mögliche Sprecherwechsel, Text davor und danach |
 | Schreibweisen prüfen | Wörter des Ausschnitts und Briefing |
 | Titel, Beschreibung, Einstieg | Transkript, Regeln und Briefing |
 | Text und Zusammenhang prüfen | Transkript, Umfeld, Titel, Beschreibung, Briefing |
 | Text im fertigen Bild lesen | Bis zu 40 Einzelbilder des Clips mit 540 × 960 Pixeln |
-| Zweite Erkennung des Tons | Tonspur der ausgewählten Bereiche |
+| Zweite Erkennung des Tons | Ton der markierten Bereiche. Ohne Markierung nur die fertig ausgewählten Passagen |
+
+**Neue Aufgaben nach dem Update.** Themensuche und Feinschnitt stehen auf **Lokal**, auch wenn andere Aufgaben bereits die Cloud nutzen. Für die Themensuche mit GPT-5.4-mini unter **KI & Kosten** den Anbieter wählen und speichern. Vor dem Einschalten nennt das Studio den erweiterten Textumfang.
+
+**Ton der ganzen Aufnahme** ist eine eigene Freigabe und nach dem Update aus. Ohne sie verlässt bei einer automatischen Suche nur der Ton der bereits ausgewählten Passagen den Rechner, und auch das nur mit der Tonfreigabe. Eine Textfreigabe sendet nie Ton oder Bild.
 
 Ein Kampagnenprofil kann die Cloud mit **Nur auf diesem Rechner verarbeiten** untersagen. Das Studio wechselt nie selbstständig den Anbieter.
 
-**So rechnet das Studio.** Vor jeder Anfrage reserviert es eine Obergrenze und ersetzt sie danach durch die gemeldete Nutzung. Reicht das Limit nicht, pausiert nur die Cloud-Aufgabe. Nach einem Verbindungsabbruch bleibt der Betrag als ungeklärt gesperrt, bis du ihn in der Abrechnung des Anbieters nachgesehen hast. Das Limit gilt nur für Anfragen des Studios. Zeiträume enden nach UTC.
+**So rechnet das Studio.** Vor jeder Anfrage reserviert es eine Obergrenze und ersetzt sie danach durch die gemeldete Nutzung. Die Themensuche lässt dabei so viel übrig, wie die erste Bewertungsrunde braucht. Deckt das Limit nicht alle Abschnitte, liest sie gleichmäßig verteilte und zeigt die tatsächliche Abdeckung. Reicht das Limit nicht, pausiert nur die Cloud-Aufgabe. Nach einem Verbindungsabbruch bleibt der Betrag als ungeklärt gesperrt, bis du ihn in der Abrechnung des Anbieters nachgesehen hast. Das Limit gilt nur für Anfragen des Studios. Zeiträume enden nach UTC.
+
+**Was eine Suche kostet.** Der Suchbericht zeigt erwartete Kosten, Obergrenze mit allen Folgerunden, gebuchte Kosten, Anfragen und wiederverwendete Antworten. Für eine Stunde Gespräch mit rund 9.000 Wörtern erwartet das Studio mit GPT-5.4-mini etwa 0,16 USD für Suche und Bewertung bei einem bis drei Clips und 0,25 USD bei zehn. Die Obergrenze einschließlich Folgerunden liegt bei 0,54 und 1,08 USD. Je Clip kommt für den Feinschnitt weniger als 0,01 USD hinzu. Die Werte sind aus Textmenge und Preisliste berechnet, nicht an einem echten Konto gemessen. Eine andere Zahl gewünschter Clips verwendet Transkript und Themenfunde erneut. Andere Längen, Regeln oder Modelle entwerten nur die betroffenen Antworten.
 
 **Modelle und Preise.** Der Preisstand ist der 01.01.2027 mit `gpt-5.4-mini` und `gpt-transcribe`. Für andere Preise oder Modelle eine Datei `ki-modelle.json` in den Studio-Ordner legen. Preise stehen in Millionstel USD je Million Tokens oder je Minute:
 
@@ -103,7 +171,8 @@ Ein Kampagnenprofil kann die Cloud mit **Nur auf diesem Rechner verarbeiten** un
 
 - Ein vollständiger Lauf mit echter Kampagne, angenommener Einreichung und Gutschrift
 - Die OpenAI-Anbindung mit einem echten Schlüssel. Getestet sind Anfragen, Kosten und Fehlerfälle gegen einen nachgestellten Anbieter
-- Ein neuer 20VC-Export aus dem Originalvideo. Am alten, fehlerhaften Export findet der Abnahmelauf die bekannten Fehler (siehe **Abnahme am fertigen Export**). Die automatischen Tests weisen Schnitt, Ton und Untertitel an erzeugten Testmedien nach. Der neue Export braucht das Original von 33:23 bis 34:01, das lokale Sprachmodell und die abschließende Hör- und Sichtprüfung
+- Neue Exporte aus dem Originalvideo für beide Kataloge. An den zwei alten, fehlerhaften Exporten findet der Abnahmelauf alle neun angemerkten Fehler (siehe **Abnahme am fertigen Export**).
+- Suche, Bewertung und Feinschnitt mit einem echten Modell. Getestet sind Ablauf, Grenzen, Kosten und Fehlerfälle gegen einen nachgestellten Anbieter. Wie gut GPT-5.4-mini eine Geschichte erkennt, zeigt erst ein eigener Lauf Die automatischen Tests weisen Schnitt, Ton und Untertitel an erzeugten Testmedien nach. Der neue Export braucht das Original von 33:23 bis 34:01, das lokale Sprachmodell und die abschließende Hör- und Sichtprüfung
 - Die Anbindung an Content Rewards richtet sich nach der veröffentlichten [API-Dokumentation](https://docs.contentrewards.com/api-reference/mcp) und wurde mit nachgestellten Antworten getestet, nicht mit einem echten Konto. Restbudget und Enddatum übermittelt der Anbieter nicht. Das Studio zeigt sie als unbekannt, eine Frist lässt sich im Profil eintragen
 - Der Betrieb auf einem Server. Rechenzeit und Speicherbedarf je Clip stehen dafür unter **Auswertung**
 
@@ -157,7 +226,7 @@ Nach dem Update das laufende Studio beenden und mit demselben Startbefehl wie zu
 ## Stapel aus einer Aufnahme
 
 1. Im Schnittplatz unter **Clips aus diesem Video** die gewünschte Obergrenze von eins bis zehn auswählen. **Automatisch** plant etwa einen Clip pro voller Minute, mindestens einen und höchstens zehn. Ist die Mindestlänge größer als eine Minute, gilt sie als Abstand für diese Schätzung.
-2. **Stapel erstellen** anklicken. Das Studio liest die Untertitel oder transkribiert einmal, bewertet Passagen und wählt eine möglichst große, überschneidungsfreie Gruppe aus. Der Umfang hängt von Sprachanteil, Ausschlüssen, Mindestlänge und Material ab. Für ein kurzes Video können weniger Clips entstehen.
+2. **Stapel erstellen** anklicken. Das Studio liest die Untertitel oder transkribiert einmal. Mit KI läuft die **Automatische Suche über die ganze Aufnahme**, ohne KI wählt es lokal eine möglichst große, überschneidungsfreie Gruppe aus. Der Umfang hängt von Sprachanteil, Ausschlüssen, Mindestlänge und Material ab. Für ein kurzes Video können weniger Clips entstehen.
 3. Über die nummerierten Schaltflächen wechseln. Jeder Clip erhält eine eigene Vorschau. Die lokale KI arbeitet nacheinander. Vor dem Hochladen jeden Clip einzeln prüfen und bestätigen. Ohne Freigabe veröffentlicht oder reicht das Studio nichts ein.
 4. **Schnittplatz zurücksetzen** leert die Eingabefelder und die Auswahl. Ungespeicherte Eingaben im aktuellen Formular gehen verloren. Gespeicherte Clips lassen sich über die Auswahlliste wieder öffnen.
 
@@ -214,7 +283,7 @@ Unter **Auswertung** lassen sich die Aufrufe der öffentlichen Studio-Uploads de
 
 ### Abweichende lokale Konfiguration
 
-Die bisherigen Umgebungsvariablen bleiben optional. `STUDIO_AI` schaltet zusätzlich bei Einzelschnitten mit aktiver KI die Auswahl aus bis zu acht Passagen ein. Die Modellauswahl im Studio hat für Entwürfe und Prüfungen Vorrang vor `STUDIO_MODEL`. Bei Standardbetrieb mit Magnitude sind keine Variablen nötig.
+Die bisherigen Umgebungsvariablen bleiben optional. `STUDIO_AI` nennt die Adresse des lokalen Modellservers. Die frühere Auswahl einer von acht Passagen entfällt, auch ein einzelner Clip durchläuft jetzt die vollständige Bewertung. Die Modellauswahl im Studio hat für Entwürfe und Prüfungen Vorrang vor `STUDIO_MODEL`. Bei Standardbetrieb mit Magnitude sind keine Variablen nötig.
 
 ```powershell
 $env:STUDIO_AI = "http://127.0.0.1:10100/inference/v1"
@@ -256,6 +325,8 @@ Die Oberfläche ist ausschließlich an 127.0.0.1 gebunden. Keine Portfreigabe ei
 Der Fork verwendet ClipSmelts bestehende Module für Whisper, FFmpeg, Bildausschnitt, Audio und Untertitel. Das Studio verwaltet Aufträge unabhängig vom alten Autopiloten. Vue 3 wird lokal aus dem Paket trame-client geladen. Das Studio benutzt die [offizielle MCP-Schnittstelle](https://docs.contentrewards.com/api-reference/mcp) mit persönlicher OAuth-Anmeldung. Es gibt keinen Browser-Autopiloten und keinen Serverbetrieb.
 
 **Update und Sicherung.** Beim ersten Start übernimmt das Studio eine vorhandene `state.json` einmalig. Das Original liegt danach unverändert im Ordner `sicherungen` und als `state.json.uebernommen` im Studio-Ordner. Für die Rückkehr zu einer älteren Version das Studio beenden und `state.json.uebernommen` wieder in `state.json` umbenennen. Seitdem entstandene Clips und Uploads kennt die alte Version nicht, vor einem Upload deshalb YouTube Studio prüfen.
+
+**Zurück vor die neue Suche.** Die Datenbank hat ihr Format behalten, die vorherige Version öffnet sie ohne Umbau. Vor dem Wechsel unter **KI & Kosten** die Freigabe **Ton der ganzen Aufnahme** ausschalten und speichern, denn die alte Version kennt sie nicht und kann die KI-Einstellungen sonst nicht lesen. Zusätzlich mit `--sichern` eine Sicherung anlegen. Ohne Codewechsel genügt es, Themensuche auf **Ohne KI** und Feinschnitt auf **Aus** zu stellen.
 
 Eine Sicherung anlegen oder einsetzen, während das Studio geschlossen ist:
 
@@ -309,6 +380,23 @@ python -m studio.acceptance --reference "$REF" --manifest "$CASES" --report "$OU
 python -m studio.acceptance --reference "$REF" --candidate "$NEW" --manifest "$CASES" --report "$OUT/vergleich.json"
 ```
 
+**Beide Medienläufe mit einem Befehl.** Das Begleitpaket außerhalb des Repositorys entpacken. Es enthält `Kataloge` und `Referenzen`. Der Befehl prüft jeden Katalog für sich, nennt je Lauf den Rückgabewert und schreibt `uebersicht.md` mit allen Einträgen. Ein Fehler in einem Lauf stoppt den anderen nicht.
+
+```powershell
+.\.venv-studio\Scripts\python.exe -m studio.acceptance --package "D:\Abnahme 20VC\Paket" --reports "D:\Abnahme 20VC\Berichte"
+```
+
+Nach dem Neuschnitt die neuen Exporte ergänzen. Der Name vor dem Gleichheitszeichen ist der Katalog ohne Endung.
+
+```powershell
+.\.venv-studio\Scripts\python.exe -m studio.acceptance --package "D:\Abnahme 20VC\Paket" --reports "D:\Abnahme 20VC\Berichte" --new "A=D:\Abnahme 20VC\A neu.mp4" --new "B=D:\Abnahme 20VC\B neu.mp4" --logo "D:\Abnahme 20VC\logo.png"
+```
+
+- **A** aus dem freigegebenen Original von 33:23 bis 34:01 schneiden, **B** aus der wiedergefundenen Originalpassage. Alte Exporte nie erneut als Quelle verwenden.
+- Die freie Suche mit leerer Schnittliste ist ein eigener Test. Wählt sie eine andere Geschichte, zählt das nicht als neuer Vergleich zu B.
+
+**Was neu gemessen wird.** Die Hervorhebung eines Betrags liest der Lauf Bild für Bild aus der Farbe und vergleicht sie mit dem Pegelanstieg des gesprochenen Worts. Bis 0,25 s gilt sie als gleichzeitig, über 0,5 s Vorlauf als Fehler, dazwischen bleibt der Punkt offen. Ein gedehntes Wort mit einer Pause darin wird auf beiden Seiten einzeln erkannt, weil Whisper einen doppelten Anlauf sonst glättet. Nach der Ansage zählt der Einsatz des Gesprächs als eigener Anfang.
+
 Pfade mit Leerzeichen in Anführungszeichen setzen. Das Laufwerk ist beliebig. `--model` wählt Größe oder Ordner des lokalen Whisper-Modells. `--recognizer "PROGRAMM {media} {out} {start} {end}"` nimmt stattdessen ein anderes lokales Erkennungsprogramm, das eine JSON-Datei mit `words` (`w`, `s`, `e`) schreibt. `--logo` vergleicht das Logo im Bild mit der freigegebenen PNG. Die Original-PNG genügt, der Lauf bereitet sie wie das Studio auf. Ohne die Angabe bleibt dessen Herkunft offen.
 
 Jede Zeile des Berichts nennt Prüfung, alte und neue Zeit, Beobachtung, Verfahren, Messwerte, Sollzustand und eines von vier Ergebnissen.
@@ -351,6 +439,10 @@ Die Entwicklung lief unter Linux. Diese Punkte sind dort nicht prüfbar und steh
 | Schlüssel speichern, Studio neu starten, löschen | Anzeige „gespeichert", nach dem Löschen fehlt `openai.dpapi`, die Konten bleiben verbunden |
 | Speichern unter …, Originaldatei erneut auswählen | Falsche Datei wird abgelehnt, die richtige setzt den Auftrag fort |
 | Videoordner auf anderes Laufwerk, Laufwerk trennen | Eigene Meldung für fehlendes Laufwerk, keine Dateien gelöscht |
+| Automatische Suche mit echtem Podcast, leerer Schnittliste und einem Clip | Suchbericht mit Abdeckung, geprüften Stellen und Kosten, ein Gewinner mit Begründung. Die Auswahl selbst ansehen |
+| Leere Suche, **Erneut suchen** und **Trotzdem als Entwurf übernehmen** | Zeiten spielen die Aufnahme ab, der Entwurf trägt den Einwand als offenen Punkt |
+| Feinschnitt: annehmen, ablehnen, rückgängig, erneut prüfen | Ton, Bild und Untertitel folgen, Abgelehntes bleibt abgelehnt |
+| Paketlauf mit beiden Katalogen auf einem zweiten Laufwerk | Rückgabewerte A = 0, B = 0, `uebersicht.md` mit 22 Katalogeinträgen |
 | Studio während eines Stapels beenden | Nach dem Neustart bleiben fertige Clips, nur der Rest läuft |
 
 Zusätzlich die Suite in der installierten Umgebung ausführen:

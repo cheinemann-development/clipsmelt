@@ -62,8 +62,11 @@ def rating(uid, **kw):
         ending=4,
         relevance=4,
         clarity=4,
+        statement=4,
+        missing="",
         duplicate_of="",
         reason="Klare Aussage.",
+        grounds=[],
         segments=[],
     )
     return base | kw
@@ -127,7 +130,7 @@ def test_invalid_segments_are_refused(change, message):
         31 if message == "außerhalb" else 12,
     )
     if message == "außerhalb":
-        # Too short for the profile: padded to the minimum, but never beyond the window.
+        # Too short for the profile: refused instead of padded with silence or the next sentence.
         found, note = cutlist.proposal(
             dict(target, window=[0, 6]), ids[:1], allowed["c1"], 30, 60
         )

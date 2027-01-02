@@ -8,7 +8,7 @@ from unittest.mock import AsyncMock, Mock
 import pytest
 from fastapi.testclient import TestClient
 
-from . import accounts, media
+from . import accounts, editorial, media
 from .app import ORIGIN, Action, Problem, Studio, build, digest, new_job
 
 
@@ -190,7 +190,7 @@ def test_local_ranker():
     with pytest.raises(Problem):
         media.moments(words, [], 5, 3, 5, "Einstieg")
     with pytest.raises(Problem):
-        media.select([], "http://example.org/v1")
+        editorial.inference("", {}, "m", url="http://example.org/v1")
 
 
 @pytest.mark.parametrize("paid", [True, False])
@@ -298,18 +298,15 @@ def test_permissions_on_second_page():
 
 def test_ai_local_only(monkeypatch):
     client = Mock()
-    monkeypatch.setattr(media.httpx, "Client", lambda **kw: client)
+    monkeypatch.setattr(editorial.httpx, "Client", lambda **kw: client)
     client.__enter__ = Mock(return_value=client)
     client.__exit__ = Mock(return_value=False)
     monkeypatch.setenv("STUDIO_MODEL", "local-test")
     client.post.return_value.raise_for_status.return_value.json.return_value = {
         "choices": [{"message": {"content": "2"}}]
     }
-    windows = [{"text": "A"}, {"text": "B"}]
-    assert media.select(windows, "http://127.0.0.1:1234/v1") == (
-        windows[1],
-        "local-test",
-    )
+    answer = editorial.inference("", {"text": "A"}, url="http://127.0.0.1:1234/v1")
+    assert answer == ("2", "local-test")
     assert client.post.call_args.args[0] == "http://127.0.0.1:1234/v1/chat/completions"
 
 

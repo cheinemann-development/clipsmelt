@@ -6,10 +6,14 @@ createApp({
     modes:{guided:'Begleitet',batch:'Stapelbetrieb',rule:'Regelbetrieb'},
     proofLabels:{ok:'Erfüllt',open:'Offen',due:'Fällig',later:'Später',fail:'Nicht erfüllt'},
     impacts:{render:'Bild muss neu gerendert werden',source:'Quelle, Sprache oder Länge prüfen',text:'Texte und Untertitel prüfen',proof:'Nur Nachweise, kein neuer Schnitt'},
-    levels:{block:'Blockiert',check:'Prüfen',hint:'Hinweis'},kinds:{text:'Text',image:'Einzelbilder',audio:'Ton'},
-    stepNames:{recognition:'Ton erkennen',produce:'Clip erstellen',draft:'Texte entwerfen',check:'Text prüfen',edit:'Korrektur rendern',frames:'Bilder prüfen',evaluate:'Passagen bewerten',listen:'Erneut anhören'},
+    levels:{block:'Blockiert',check:'Prüfen',hint:'Hinweis'},kinds:{text:'Text',image:'Einzelbilder',audio:'Ton gewählter Stellen',recording:'Ton der ganzen Aufnahme'},
+    stepNames:{recognition:'Ton erkennen',produce:'Clip erstellen',draft:'Texte entwerfen',check:'Text prüfen',edit:'Korrektur rendern',frames:'Bilder prüfen',evaluate:'Passagen bewerten',listen:'Erneut anhören',topics:'Themen suchen',refine:'Feinschnitt prüfen',audit:'Endprüfung'},
     stepStates:{done:'fertig',running:'läuft',failed:'fehlgeschlagen',paused:'pausiert',cancelled:'abgebrochen',interrupted:'unterbrochen'},
-    guides:false,picture:'',past:null,border:{start:0,end:0},autoCut:true,autoFix:true,keepDays:0,sourceSize:0,aiCap:'',limitCurrency:'usd',aiForm:{enabled:false,allow:{},tasks:[]},
+    decisions:{chosen:'Gewählt',left:'Gut, nicht gewählt',refused:'Abgelehnt',unrated:'Nicht bewertet'},
+    cutKinds:{pause:'Pause',start:'Anfang',end:'Ende',filler:'Füllwort',fragment:'Wortrest',repeat:'Wiederholung'},
+    fineModes:{off:'Aus',suggest:'Vorschläge prüfen',auto:'Sichere Kürzungen automatisch'},fineCut:'auto',
+    report:null,reportKey:'',again:{low:0,high:0,count:1},taken:[],sourceAt:null,cutPlay:null,
+    guides:false,picture:'',past:null,border:{start:0,end:0},autoFix:true,keepDays:0,sourceSize:0,aiCap:'',limitCurrency:'usd',aiForm:{enabled:false,allow:{},tasks:[]},
     zone:Intl.DateTimeFormat().resolvedOptions().timeZone,
     taskLabels:{unhalt:'Fortsetzen',unpause:'Fortsetzen',reconcile:'Abgleichen',resume:'Fortsetzen',submit:'Einreichen'},
     briefLine:0, termInput:'', aud:{languages:[],countries:''}, caption:null, captionSaved:'', wordAt:-1, shots:[], cutChoice:[], version:'', playhead:0,
@@ -26,9 +30,25 @@ createApp({
     aiKey(){return JSON.stringify([this.s.ai_view?.enabled,this.s.ai_view?.allow,(this.s.ai_view?.tasks||[]).map(t=>[t.id,t.provider,t.model])])},
     framesOn(){return this.s.ai_view?.enabled&&this.s.ai_view.tasks.some(t=>t.id==='frames'&&t.provider!=='none')&&!this.job?.rules?.local_only},
     expectedClips(){return this.useCuts?this.chosen.length:this.count||10},
-    expectedMinutes(){return this.useCuts?this.audioLength/60:60},
-    expected(){return Object.values(this.s.ai_view?.units||{}).reduce((n,u)=>n+u.micro*(u.per==='minute'?this.expectedMinutes:this.expectedClips),0)},
-    sending(){const on=Object.keys(this.s.ai_view?.units||{});return (this.s.ai_view?.tasks||[]).filter(t=>on.includes(t.id)).map(t=>t.sends)},
+        // Units of the estimate: sound that is sent, transcript that is searched, rated passages, finished clips.
+    wantedClips(){return this.expectedClips},
+    talkMinutes(){return this.useCuts?0:60},
+    ratedPassages(){return this.useCuts?this.chosen.length:Math.max(10,5*this.wantedClips)},
+    sentMinutes(){return this.useCuts?this.audioLength/60:this.s.ai_view?.allow?.recording?this.talkMinutes:this.wantedClips*0.75},
+    amounts(){return {minute:this.sentMinutes,talk:this.talkMinutes,candidate:this.ratedPassages,clip:this.wantedClips}},
+    expected(){return Object.entries(this.s.ai_view?.units||{}).reduce((n,[id,u])=>n+(id==='refine'&&this.fineCut==='off'?0:u.micro*this.amounts[u.per]),0)},
+    fineTarget(){
+      const t=this.s.ai_view?.tasks.find(t=>t.id==='refine')
+      if(!t||t.provider==='none')return ''
+      return t.provider==='local'?'das lokale Modell auf diesem Rechner':(this.s.ai_view.enabled?'':'(Cloud aus) ')+t.provider+' · '+t.model
+    },
+    topicTask(){return this.s.ai_view?.tasks.find(t=>t.id==='topics')},
+    selectTask(){return this.s.ai_view?.tasks.find(t=>t.id==='select')},
+    wholeText(){return !this.useCuts&&this.useAI&&this.s.ai_view?.enabled&&!['local','none'].includes(this.topicTask?.provider)&&!this.active?.rules.local_only},
+    releasedOnly(){return !!this.active?.rules.ranges_only},
+    openReport(){return this.reportKey&&this.lastSource&&this.reportKey===this.reportOf(this.lastSource)?this.report:null},
+    emptySearch(){return this.lastSource?.phase==='failed'&&this.lastSource.search&&!this.lastSource.search.chosen},
+    sending(){const on=Object.keys(this.s.ai_view?.units||{}).filter(t=>(t!=='topics'||!this.useCuts)&&(t!=='refine'||this.fineCut!=='off'));return (this.s.ai_view?.tasks||[]).filter(t=>on.includes(t.id)).map(t=>t.sends)},
     revisionOf(){return this.past?.versions.find(v=>'rev:'+v.id===this.version)},
     active(){return this.s.profiles?.[this.cid]},
     ruleRows(){return this.s.rule_tables?.[this.proposal?'proposal':this.cid]?.rows||[]},
@@ -131,6 +151,13 @@ createApp({
       this.cutChoice=(this.job?.suggestions||[]).filter(c=>c.applied).map(c=>c.id)
     }},
     'job.variant'(v){this.version=v?'variant':''},
+    lastSource:{handler(j){
+      // The report of a search is loaded once per state, not with every poll.
+      if(!j?.search)return
+      if(this.reportKey.split('/')[0]!==j.id)Object.assign(this,{again:{low:j.low,high:j.high,count:j.count},taken:[],sourceAt:null})
+      if(this.reportOf(j)!==this.reportKey)this.loadReport(j)
+    }},
+    profile(value){if(value==='rap')this.fineCut='off'},
     releasable(list){this.picked=this.picked.filter(id=>list.some(j=>j.id===id))},
     hookKey(){this.saved='';this.hook=this.job?.hook||''},
     draftKey(key,previous){
@@ -148,7 +175,7 @@ createApp({
       if(!rules)return rules
       return {...rules,terms:rules.terms||[],countries:rules.countries||[],share:rules.share||0,likes:!!rules.likes,
         persons:rules.persons||[],aliases:rules.aliases||[],banned:rules.banned||[],reference_url:rules.reference_url||'',source_url:rules.source_url||'',
-        cut_notes:rules.cut_notes||'',local_only:!!rules.local_only,platforms:rules.platforms||[],external_approval:!!rules.external_approval,deadline:rules.deadline||''}
+        cut_notes:rules.cut_notes||'',local_only:!!rules.local_only,ranges_only:!!rules.ranges_only,platforms:rules.platforms||[],external_approval:!!rules.external_approval,deadline:rules.deadline||''}
     },
     openPoints(j){return (j.findings||[]).filter(f=>f.level==='block'||f.level==='check'&&!j.seen?.[f.id])},
     usd(micro){const v=(micro||0)/1e6;return new Intl.NumberFormat('de-DE',{style:'currency',currency:'USD',maximumFractionDigits:v&&v<0.1?4:2}).format(v)},
@@ -160,6 +187,37 @@ createApp({
     batchName(id){const j=this.s.jobs.find(j=>j.id===id);return j?j.campaign.name+' · '+this.stamp(j.created):'Gelöschter Auftrag'},
     storageOf(job){return this.s.storage?.kept.find(k=>k.job===(job.batch||job.id))},
     cancel(id){if(confirm('Auftrag nach dem laufenden Schritt abbrechen? Fertige Clips bleiben erhalten, der Rest lässt sich fortsetzen.'))this.quick('cancel',id)},
+    reportOf(j){return [j.id,j.search?.at].join('/')},
+    async loadReport(j){
+      const key=this.reportOf(j)
+      this.reportKey=key
+      const r=await fetch('/search/'+j.id).catch(()=>null)
+      if(r?.ok&&this.reportKey===key)this.report=await r.json()
+    },
+    requestsOf(search){return Object.values(search?.requests||{}).reduce((a,t)=>({sent:a.sent+t.requests,hits:a.hits+t.hits}),{sent:0,hits:0})},
+    searchAgain(){this.act('search_again',{job:this.lastSource.id,data:{low:this.again.low,high:this.again.high,count:this.again.count}})},
+    takePassages(){
+      if(confirm(this.taken.length+' Stellen trotz Ablehnung als Entwurf schneiden? Der Einwand bleibt als offener Punkt sichtbar.'))this.act('take_passages',{job:this.lastSource.id,data:{ids:this.taken}})
+    },
+    showSource(row){
+      this.sourceAt=row
+      this.$nextTick(()=>{const v=this.$refs.sourcePlayer;if(v){v.currentTime=Math.max(0,row.start);v.play().catch(()=>{})}})
+    },
+    sourceTime(event){if(this.sourceAt&&event.target.currentTime>this.sourceAt.end)event.target.pause()},
+    // One cut before and after it, played from the scene copy without a new render.
+    playCut(c,skip){
+      this.cutPlay={id:c.id,skip,from:Math.max(0,c.start-1.5),to:Math.min(this.job.scene,c.end+1.5),start:c.start,end:c.end}
+      this.$nextTick(()=>{const v=this.$refs.cutPlayer?.[0]||this.$refs.cutPlayer;if(v){v.currentTime=this.cutPlay.from;v.play().catch(()=>{})}})
+    },
+    cutTime(event){
+      const v=event.target,p=this.cutPlay
+      if(!p)return
+      if(p.skip&&v.currentTime>=p.start&&v.currentTime<p.end)v.currentTime=p.end
+      if(v.currentTime>=p.to)v.pause()
+    },
+    sizeWith(c){return this.job.duration+(c.applied?1:-1)*(c.end-c.start)},
+    cutState(c){return c.stale?'veraltet, bitte prüfen':c.applied?'übernommen':c.declined?'abgelehnt':'Vorschlag'},
+    decideCut(c,state){this.edit('cut_state',{cut:c.id,state})},
     async loadHistory(){
       const id=this.job.id,r=await fetch('/history/'+id)
       if(r.ok&&this.job?.id===id)this.past=await r.json()
@@ -216,7 +274,8 @@ createApp({
     saveAI(){
       const tasks=Object.fromEntries(this.aiForm.tasks.map(t=>{const [provider,model]=t.pick.split('|');return [t.id,{provider,model}]}))
       const cloud=this.aiForm.tasks.filter(t=>!/^(local|none)\|/.test(t.pick))
-      if(this.aiForm.enabled&&cloud.length&&!confirm('An OpenAI werden gesendet:\n\n'+cloud.map(t=>'• '+t.label+': '+t.sends).join('\n')+'\n\nEinschalten?'))return
+      const whole=cloud.some(t=>t.id==='topics')?'\n\nNeu: Die Themensuche sendet das Transkript der GANZEN Aufnahme, nicht nur einzelne Ausschnitte.':''
+      if(this.aiForm.enabled&&cloud.length&&!confirm('An OpenAI werden gesendet:\n\n'+cloud.map(t=>'• '+t.label+': '+t.sends).join('\n')+whole+'\n\nEinschalten?'))return
       this.quick('ai','',{enabled:this.aiForm.enabled,allow:this.aiForm.allow,tasks})
     },
     clarifyCost(id,event){const f=new FormData(event.target);this.quick('clarify_cost',id,{amount:Number(f.get('amount')),note:f.get('note')})},
@@ -515,13 +574,13 @@ createApp({
       const edited=this.job?.phase==='preview'&&(this.draftTitle!==(this.job.title||'')||this.draftDescription!==(this.job.description||'')||this.changedHook)
       if(!confirm((edited?'Ungespeicherte Änderungen gehen verloren. ':'')+'Schnittplatz leeren und Eingaben zurücksetzen? Gespeicherte Clips und Verbindungen bleiben erhalten.'))return
       Object.assign(this,{cid:'local',selected:'blank',file:'',online:false,profile:'speech',whisper:'auto',
-        count:1,keepDays:0,autoCut:true,autoFix:true,aiCap:'',sourceSize:0,autoVoice:true,speakerZoom:true,useAI:true,vis:'private',draftTitle:'',draftDescription:'',hook:'',error:'',resetKey:this.resetKey+1})
+        count:1,keepDays:0,fineCut:'auto',autoFix:true,aiCap:'',sourceSize:0,autoVoice:true,speakerZoom:true,useAI:true,vis:'private',draftTitle:'',draftDescription:'',hook:'',error:'',resetKey:this.resetKey+1})
     },
     render(event){
       if(this.dirty||this.cutError)return
       const form=new FormData(event.target)
       form.set('cache',String(this.cache))
-      form.set('auto_cut',String(this.autoCut))
+      form.set('fine_cut',this.profile==='rap'?'off':this.fineCut)
       form.set('auto_fix',String(this.autoFix))
       form.set('keep_days',String(this.keepDays))
       if(this.aiCap!==''&&this.aiCap!=null)form.set('ai_cap',String(this.aiCap))

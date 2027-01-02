@@ -31,12 +31,14 @@ from . import (
     evidence,
     findings,
     fit,
+    hearing,
     insight,
     ledger,
     media,
     polish,
     quality,
     rework,
+    search,
     seen,
     sources,
     transcripts,
@@ -107,6 +109,10 @@ class Action(BaseModel):
         "relisten",
         "inspect",
         "rehearse",
+        "refine",
+        "cut_state",
+        "search_again",
+        "take_passages",
     ]
     data: dict = Field(default_factory=dict)
     job: str = ""
@@ -428,7 +434,7 @@ class Studio(Flow):
                     shutil.rmtree(folder / "work", ignore_errors=True)
                     for file in folder.iterdir():
                         if re.fullmatch(
-                            r"(?:clip(?:-[a-f0-9]{32})?\.mp4|variant-[a-f0-9]{32}\.mp4|scene(?:-[a-f0-9]{32})?\.mp4|(?:edit|plan)\.(?:json|tmp)|frame-\d{1,7}\.jpg|campaign\.png|captions\.(?:srt|ass|tmp)|(?:voice|vocals)\.wav|mix\.mp4|opening\.ass|opening-[a-f0-9]{32}\.mp4|source\.[a-zA-Z0-9.]+)",
+                            r"(?:clip(?:-[a-f0-9]{32})?\.mp4|variant-[a-f0-9]{32}\.mp4|scene(?:-[a-f0-9]{32})?\.mp4|(?:edit|plan|search)\.(?:json|tmp)|frame-\d{1,7}\.jpg|campaign\.png|captions\.(?:srt|ass|tmp)|(?:voice|vocals)\.wav|mix\.mp4|opening\.ass|opening-[a-f0-9]{32}\.mp4|source\.[a-zA-Z0-9.]+)",
                             file.name,
                         ):
                             file.unlink(missing_ok=True)
@@ -537,9 +543,10 @@ class Studio(Flow):
             updates.setdefault("hook_rejected", None)
         if job.get("audit_required"):
             self.progress("Gerenderte MP4 prüfen")
-            updates["audit"] = quality.audit(
-                folder / name, dict(job, hook=text), self.root
-            )
+            with self.step(job, "audit", "Einstieg gerendert"):
+                updates["audit"] = quality.audit(
+                    folder / name, dict(job, hook=text), self.root
+                )
         fingerprint = digest(folder / name)
         if updates.get("audit"):
             updates["audit"].update(
@@ -572,13 +579,16 @@ class Studio(Flow):
             hook_error="",
             hook_source=label,
         )
-        hook = data["draft"]["hook"]
+        hook, spoken = data["draft"]["hook"], job.get("text", "")
+        people = (job.get("rules") or {}).get("persons") or []
         data["hook_rejected"] = None
-        doubts = polish.hook_check(hook, job.get("text", "")) if hook else []
+        doubts = polish.hook_check(hook, spoken, people) if hook else []
         if doubts:
-            # An incomplete proposal must not displace an opening the clip proves.
+            # A claim the clip does not prove is never shown, however strong it sounds.
             spare = polish.fallback(job)
-            if spare != hook and not polish.hook_check(spare, job.get("text", "")):
+            if polish.hook_check(spare, spoken, people):
+                spare = ""
+            if spare != hook:
                 data["hook_rejected"] = {
                     "text": hook,
                     "source": label,
@@ -586,6 +596,17 @@ class Studio(Flow):
                 }
                 data["hook_source"] = "Lokaler Ersatz · Vorschlag verworfen"
                 hook = spare
+        titles = data["draft"]["titles"]
+        fine = [n for n, t in enumerate(titles) if not polish.hook_check(t, spoken, people)]  # fmt: skip
+        if spoken and fine and data["draft"]["best"] - 1 not in fine:
+            # The recommendation moves to the first title the clip proves.
+            first = fine[0]
+            old = data["title"]
+            data["draft"].update(best=first + 1, moved=True)
+            data["title"] = titles[first]
+            if data.get("copy_review"):
+                data["copy_review"]["title"] = titles[first]
+            ledger.note(job, "edit", f"Titel „{old[:60]}“ ohne Beleg im Clip, belegten Vorschlag übernommen.")  # fmt: skip
         try:
             self.change_hook(job, hook, inner=inner, **data)
         except Problem as exc:
@@ -596,27 +617,70 @@ class Studio(Flow):
         with self.lock:
             self.meter = meter
 
+    def heard_as(self, job):
+        """What a stored transcript depends on. The number of clips and their length do not count."""
+        return [
+            job.get("whisper"), job.get("language"), job.get("profile"), job.get("cuts") and [[c["start"], c["end"]] for c in job["cuts"]],
+            job.get("allowed"), bool(job.get("use_ai")), self.ai.external("transcribe"), self.ai.whole_recording(),
+        ]  # fmt: skip
+
     def analyse(self, job, folder, source_hash):
         """Recognition and selection. The result survives a restart in plan.json."""
         started = time.monotonic()
+        before = job.get("heard_as") or {}
+        words = self.store.transcript(job["id"]) if before.get("of") == self.heard_as(job) else None  # fmt: skip
+        known = dict({k: before[k] for k in ("model", "mode", "fallback") if k in before}, words=words) if words else None  # fmt: skip
         with self.step(job, "recognition"):
             info, transcript, clips, ranker = media.prepare(
-                folder, job, self.progress, report=self.report, source_hash=source_hash
-            )
+                folder, job, self.progress, report=self.report, source_hash=source_hash, **({"known": known} if known else {})
+            )  # fmt: skip
         transcript = transcript or {}
+        timed = bool(job.get("cuts"))
+        length = info.duration if info else 0
         minutes = sum(c["end"] - c["start"] for c in job.get("cuts") or []) or (
-            info.duration if info else 0
-        )
-        self.save(job, ai_estimate=round(self.ai.estimate(len(clips), minutes / 60)))
+            length if self.ai.whole_recording() else sum(c["end"] - c["start"] for c in clips if isinstance(c, dict) and "end" in c)
+        )  # fmt: skip
         words = cutlist.label(transcript.get("words") or [])
-        if words:
-            words = self.second_hearing(job, folder, words, info)
-            clips = [cutlist.attach(c, words) for c in clips]
-            self.store.transcript(job["id"], words, job.get("source_ref"))
-            if job.get("use_ai") and not job["demo"]:
-                clips, ranker = self.evaluate_passages(
-                    job, clips, words, ranker, transcript
+        wanted = transcript.get("wanted") or len(clips)
+        talk = 0 if timed or not words else sum(w["e"] - w["s"] for w in words) / 60
+        self.save(
+            job,
+            ai_estimate=round(
+                self.ai.estimate(
+                    wanted, minutes / 60, talk=talk, candidates=wanted if timed else search.target(wanted),
+                    fine=job.get("fine_cut") in ("suggest", "auto"),
                 )
+            ),
+        )  # fmt: skip
+        if words:
+            # Without marked passages only text is searched. The sound of a whole recording
+            # leaves this computer only with its own consent.
+            whole = timed or self.ai.whole_recording()
+            if whole and not known:
+                spans = media.spans(job, length) or [(0.0, length)]
+                words = self.second_hearing(job, folder, words, spans, not timed)
+            clips = [cutlist.attach(c, words) for c in clips]
+            self.store.transcript(job["id"], words, job.get("source_ref"), renew=not known)  # fmt: skip
+            self.save(job, heard_as=dict({k: transcript[k] for k in ("model", "mode", "fallback") if k in transcript}, of=self.heard_as(job)))  # fmt: skip
+            smart = job.get("use_ai") and not job["demo"]
+            if smart and timed:
+                clips, ranker = self.review_passages(job, words, clips, ranker)
+            elif smart:
+                clips, ranker = self.choose_passages(job, words, clips, ranker, transcript, info)  # fmt: skip
+            elif not job["demo"]:
+                report = self.local_report(job, clips, transcript, "timed" if timed else "auto")  # fmt: skip
+                if not clips:
+                    raise search.NothingFound(
+                        f"{report['sentence']} Länge, Ausschlüsse und Untertitel prüfen oder mit anderen Grenzen suchen."
+                    )
+            if smart and not whole:
+                fresh = self.second_hearing(job, folder, words, [(c["start"], c["end"]) for c in clips])  # fmt: skip
+                if fresh is not words:
+                    clips = [cutlist.attach(c, fresh) for c in clips]
+                    # Paid once. A later recut and a further search use the same words.
+                    self.store.transcript(job["id"], fresh, job.get("source_ref"), renew=True)  # fmt: skip
+        if not clips:
+            raise Problem("Keine Sprache in dieser Aufnahme erkannt. Tonspur oder Untertitel prüfen.")  # fmt: skip
         ids = [job["id"], *(uuid.uuid4().hex for _ in clips[1:])]
         plan = {
             "transcript": {
@@ -628,14 +692,12 @@ class Studio(Flow):
             "ranker": ranker,
             "ids": ids,
         }
-        temp = folder / "plan.tmp"
-        temp.write_text(json.dumps(plan, ensure_ascii=False), encoding="utf-8")
-        temp.replace(folder / "plan.json")
+        self.store_plan(folder, plan)
         self.save(
             job,
             skipped=transcript.get("skipped", []),
             words_total=len(words),
-            wanted=job.get("count", 1),
+            wanted=wanted if words else job.get("count", 1),
             analysis_seconds=round(time.monotonic() - started, 1),
         )
         ledger.note(
@@ -644,6 +706,28 @@ class Studio(Flow):
             f"Auswertung abgeschlossen · {len(clips)} Ausschnitte · {transcript.get('mode', 'Untertiteldatei')}",
         )
         return plan
+
+    def store_plan(self, folder, plan):
+        temp = folder / "plan.tmp"
+        temp.write_text(json.dumps(plan, ensure_ascii=False), encoding="utf-8")
+        temp.replace(folder / "plan.json")
+
+    def prepare_notice(self, job, folder):
+        """Record the spoken notice before the selection, because its length counts as well."""
+        if "voice_source" in job:
+            return
+        if job.get("auto_voice"):
+            self.progress("Lokalen Werbehinweis vorbereiten")
+        job.pop("voice_error", None)
+        job.update(disclosure.prepare(folder, job))
+        voice = folder / "voice.wav"
+        if job["campaign"]["id"] == "local" or not voice.exists():
+            return
+        with suppress(OSError, ValueError, media.subprocess.SubprocessError):
+            sound = hearing.audible(voice)
+            if sound:
+                # The still opening: the notice, a short distance and one picture.
+                job["notice_room"] = round(sound[1] + 0.16, 2)
 
     def saved_plan(self, job, folder):
         try:
@@ -669,6 +753,7 @@ class Studio(Flow):
         try:
             if job.get("logo"):
                 shutil.copyfile(self.logo(job), source_folder / "campaign.png")
+            self.prepare_notice(job, source_folder)
             plan = self.saved_plan(job, source_folder)
             if plan:
                 self.progress("Auftrag fortsetzen")
@@ -687,20 +772,19 @@ class Studio(Flow):
                 plan["clips"],
                 plan["ranker"],
             )
-            if "voice_source" not in job:
-                if job.get("auto_voice"):
-                    self.progress("Lokalen Werbehinweis vorbereiten")
-                job.pop("voice_error", None)
-                job.update(disclosure.prepare(source_folder, job))
             job.pop("cuts", None)
             shared = (
                 "campaign demo low high language tags exclude rules brief_id logo source_confirmed"
                 " is_20vc profile whisper rights use_ai auto_voice auto_hook speaker_zoom cache count"
                 " source_id voice_source voice_error auto source_name created source_ref source_sha ai_cap local_only"
-                " auto_fix auto_cut"
+                " auto_fix auto_cut fine_cut notice_room allowed"
             ).split()
             batch = []
             with self.lock:
+                for item in self.data["jobs"]:
+                    # Left over from an earlier choice of passages of the same order.
+                    if item.get("batch") == job["id"] and item["id"] not in plan["ids"] and item["phase"] in ("waiting", "rendering"):  # fmt: skip
+                        item.update(phase="failed", resumable=False, error="Diese Stelle wurde durch eine neue Auswahl ersetzt.")  # fmt: skip
                 for index, uid in enumerate(plan["ids"], 1):
                     item = next((j for j in self.data["jobs"] if j["id"] == uid), None)
                     if item is None:
@@ -781,6 +865,15 @@ class Studio(Flow):
             if exc.pause:
                 return
             raise Problem(str(exc)) from None
+        except search.NothingFound as exc:
+            # The report is stored. The recording stays for a choice by hand or other limits.
+            own = job.get("only_for_search", not job.get("keep_until"))
+            until = max(job.get("keep_until") or 0, time.time() + 86400)
+            self.save(
+                job, phase="failed", error=str(exc), resumable=False, keep_until=until,
+                only_for_search=own,
+            )  # fmt: skip
+            raise
         except Exception as exc:
             # Missing models or a broken connection can be solved, wrong settings cannot.
             keep_source = (
@@ -805,6 +898,9 @@ class Studio(Flow):
             self.running = None
             self.cancelled.discard(job["id"])
             (source_folder / "campaign.png").unlink(missing_ok=True)
+            if job.get("only_for_search") and job["phase"] == "preview":
+                # The copy was only kept because the first search found nothing.
+                self.save(job, keep_until=None, only_for_search=None)
             if not keep_source:
                 for name in ("vocals.wav", "plan.json"):
                     (source_folder / name).unlink(missing_ok=True)
@@ -843,8 +939,11 @@ class Studio(Flow):
                 if item.get("speaker_zoom")
                 else "Hochformat und Untertitel rendern"
             )
+        fine = []
+        if item.get("fine_cut") in ("suggest", "auto"):
+            fine = [lambda edit: self.fine_cut(item, edit, folder, facts.get("context"))]  # fmt: skip
         meta = media.render_clip(
-            source_folder, folder, item, None, transcript, clip, ranker
+            source_folder, folder, item, None, transcript, clip, ranker, *fine
         )
         edit = None
         with suppress(Problem):
@@ -862,6 +961,11 @@ class Studio(Flow):
             range=[facts["start"], facts["end"]] if facts.get("end") else None,
             window=facts.get("window"),
             doubt=facts.get("doubt", ""),
+            unrated=facts.get("unrated", ""),
+            topic=facts.get("topic", ""),
+            points=facts.get("points"),
+            parts=facts.get("parts") or [],
+            advice=facts.get("advice"),
         )
         return self.complete(item, edit, offline)
 
@@ -1377,6 +1481,10 @@ class Studio(Flow):
             return self.export_batch(job)
         if a.action == "resume":
             return self.resume(job)
+        if a.action == "search_again":
+            return self.search_again(job, a.data)
+        if a.action == "take_passages":
+            return self.take_passages(job, a.data)
         if a.action == "reconcile":
             return self.reconcile(job)
         if a.action == "confirm_absent":
@@ -1394,6 +1502,8 @@ class Studio(Flow):
             "recut": self.recut,
             "repair": self.start_repair,
             "relisten": self.relisten,
+            "refine": self.refine_clip,
+            "cut_state": self.decide_cut,
             "inspect": self.inspect_frames,
         }
         if a.action in edits or a.action == "recheck":
@@ -1601,10 +1711,27 @@ def build(root):
             raise HTTPException(404, str(exc)) from None
         return {k: data[k] for k in ("duration", "words", "original", "shots")}
 
+    @app.get("/search/{uid}")
+    def search_report(uid: str):
+        job = next((j for j in studio.data["jobs"] if j["id"] == uid), None)
+        report = studio.report_of(job) if job and not job.get("removed") else None
+        if not report:
+            raise HTTPException(404, "Zu diesem Auftrag gibt es keinen Suchbericht.")
+        return report
+
     @app.get("/video/{uid}")
     def video(
-        uid: str, version: Literal["", "variant", "scene"] = "", revision: str = ""
+        uid: str,
+        version: Literal["", "variant", "scene", "source"] = "",
+        revision: str = "",
     ):
+        if version == "source":
+            # The recording itself, to look at a passage no clip was made from.
+            head = next((j for j in studio.data["jobs"] if j["id"] == uid and not j.get("removed")), None)  # fmt: skip
+            path = studio.folder(head) / "source.mp4" if head else None
+            if not path or not path.is_file():
+                raise HTTPException(404, "Die Aufnahme liegt nicht mehr vor.")
+            return FileResponse(path, media_type="video/mp4")
         job = next(
             (
                 j
@@ -1619,7 +1746,8 @@ def build(root):
         if version == "variant":
             path = studio.folder(job) / ((job.get("variant") or {}).get("file") or "-")
         elif version == "scene":
-            path = studio.folder(job) / "scene.mp4"
+            with suppress(Problem):
+                path = studio.folder(job) / rework.load(studio.folder(job)).get("scene_file", "scene.mp4")  # fmt: skip
         elif revision:
             row = next(
                 (r for r in studio.store.revisions(uid) if r["id"] == revision), None
@@ -1737,6 +1865,7 @@ def build(root):
         keep_days: int = Form(0),
         auto_fix: bool = Form(True),
         auto_cut: bool = Form(True),
+        fine_cut: Literal["", "off", "suggest", "auto"] = Form(""),
         ai_cap: float | None = Form(None, ge=0, le=1000),
         source_id: str = Form("", max_length=11),
         source: UploadFile | None = None,
@@ -1783,7 +1912,9 @@ def build(root):
             tags=tags.strip(),
             exclude=exclude,
             auto_fix=auto_fix,
-            auto_cut=auto_cut,
+            # Without a choice the former behaviour stays. Songs are never shortened.
+            auto_cut=auto_cut if fine_cut == "" else fine_cut == "auto",
+            fine_cut="off" if profile == "rap" else fine_cut or "off",
             ai_cap=round(ai_cap * 1_000_000) if ai_cap is not None else None,
         )
         try:

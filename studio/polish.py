@@ -318,6 +318,10 @@ REASONS = {
     "wrong_reference": "Bezugsgröße passt nicht zum Gesagten",
     "mixed": "Zeitraum, Bezug und Einschränkung stammen aus verschiedenen Aussagen",
     "wrong_currency": "Währung passt nicht zum Gesagten",
+    "wrong_relation": "Zeitlicher Bezug wie „seit“ oder „vor“ passt nicht zum Gesagten",
+    "noun": "Die Zahl bezieht sich auf etwas, das im Clip nicht vorkommt",
+    "person": "Diese Person kommt im Clip nicht vor",
+    "cause": "Der Clip nennt diesen Grund nicht",
 }
 
 
@@ -396,7 +400,7 @@ def _same(value, found):
     return [m for m in found if abs(m["value"] - value) <= 1e-6 * max(1, abs(value))]
 
 
-def hook_check(hook, spoken):
+def hook_check(hook, spoken, people=()):
     """An opening against what is said: amount, limit, period and what it refers to.
 
     All of it has to be said about one and the same mention of the amount.
@@ -437,7 +441,7 @@ def hook_check(hook, spoken):
         for kind in ("period", "reference"):
             if not item[f"{kind}s"] and all(m[f"{kind}s"] for m in full):
                 found.append({"raw": item["raw"], "reason": kind})
-    return found
+    return found + claims.twisted(hook, spoken, people)
 
 
 def amount_hook(text):

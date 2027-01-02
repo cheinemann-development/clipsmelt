@@ -117,11 +117,16 @@ def speech(path, job):
         # Captions without a single recognised word of the conversation prove nothing.
         return {"open": "Im fertigen Ton wurde kein Gespräch erkannt."}
     lines = ocr.spans(path.parent / "captions.ass")
-    return {
+    result = {
         "model": model,
         "words": len(talk),
         "issues": hearing.compare(words, lines, job["timeline"], ignore),
     }
+    # The aim for single amounts is stricter than the fault. Small deviations are only noted.
+    near = [i for i in hearing.leads(talk, job["timeline"]) if abs(i["lead"]) <= 0.5]
+    if near:
+        result["leads"] = near
+    return result
 
 
 def intact(path):

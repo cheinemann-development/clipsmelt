@@ -13,6 +13,13 @@
   "wow": [{"kind": "interjection", "word": "wow", "apart_from": "how"}],
   "people": [{"kind": "said_once", "phrase": "close to 400 people"}],
   "closing": [{"kind": "said_once", "phrase": "definitely over", "then": "over 10000 per person", "until_end": true}],
+  "amount_sync": [{"kind": "amount_sync", "amount": "$10,000"}],
+  "hook_age": [{"kind": "hook_claims"}],
+  "family_context": [{"kind": "mentions", "all": [["parents", "mother", "father", "family"], ["professors", "professor", "university", "education"], ["technology", "computers", "computer", "programming"]]}],
+  "false_start": [{"kind": "single_start", "head": "since i", "then": ["eight", "8"]}],
+  "three_jobs": [{"kind": "mentions", "phrase": "three jobs", "all": [["mother", "mom", "mum"], ["education", "school", "university", "courses"]]}],
+  "repair_plural": [{"kind": "repaired", "phrase": "data structures", "with": [["algorithms", "algorithm"]]}],
+  "next_question": [{"kind": "closing"}],
   "overlays": [{"kind": "overlays", "label": "paid promotion", "logo_text": ["Higgsfield", "20VC"]}]
  }
 }

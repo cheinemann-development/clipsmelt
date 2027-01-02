@@ -2,6 +2,7 @@
 
     python -m studio.acceptance --reference OLD.mp4 --manifest CASES.json --report OUT/baseline.json
     python -m studio.acceptance --reference OLD.mp4 --candidate NEW.mp4 --manifest CASES.json --report OUT/vergleich.json
+    python -m studio.acceptance --package FOLDER --reports OUT [--new A=NEW.mp4]
 
 The file is analysed on its own first: streams, decodability, the level of the sound,
 speech recognised passage by passage, and the burned-in texts read back from the
@@ -34,6 +35,8 @@ from clipagent.media import ffmpeg as ff
 from . import claims, hearing, media, ocr, polish, quality, rework
 from .accounts import Problem
 
+# Changes whenever the measurement itself changes, so that an old one is not reused.
+MEASURE = 2
 PASSED, FAILED, OPEN, BLOCKED = (
     "bestanden",
     "fehlgeschlagen",
@@ -42,6 +45,10 @@ PASSED, FAILED, OPEN, BLOCKED = (
 )
 ROOT = Path(__file__).resolve().parent.parent
 CRITERIA = Path(__file__).with_name("abnahme") / "kriterien.json"
+
+
+# Seconds of real silence that separate the notice from the talk in a finished file.
+APART = 0.08
 
 
 class Stop(Exception):
@@ -85,7 +92,9 @@ def external(command):
 def analyse(path, language, hear, cache=None, step=0.1, tag=""):
     """Everything that can be measured on the file alone."""
     sha = digest(path)
-    name = hashlib.sha256(f"{sha}|{step}|{language}|{tag}".encode()).hexdigest()[:16]
+    name = hashlib.sha256(
+        f"{MEASURE}|{sha}|{step}|{language}|{tag}".encode()
+    ).hexdigest()[:16]
     stored = cache / f"analyse-{name}.json" if cache else None
     if stored and stored.is_file():
         # Only a complete measurement is reused. A missing part is tried again.
@@ -120,11 +129,13 @@ def analyse(path, language, hear, cache=None, step=0.1, tag=""):
         "heard": [[round(a, 2), round(b, 2)] for a, b in heard],
         "level": round(level, 1),
         "cut_in": hearing.cut_in(db, level),
+        # Sound that jumps out of a digitally silent still opening into a running word.
+        "hard_starts": hearing.hard_starts(db, level),
         # Speech that still runs at the very last moment is a cut-off answer.
         "cut_out": bool(len(tail)) and float(tail.min()) > level - 14,
         "db": [round(float(v), 1) for v in db],
     }
-    words, model, problem = [], "", ""
+    words, model, problem, unclear = [], "", "", []
     if hear:
         try:
             with media.one_model():
@@ -135,6 +146,14 @@ def analyse(path, language, hear, cache=None, step=0.1, tag=""):
                         for w in found
                         if a - 0.05 <= (w["s"] + w["e"]) / 2 <= b + 0.05
                     ]
+
+                def again(a, b):
+                    got, _ = hear(path, a, b, {"language": language})
+                    return [w for w in got if a - 0.05 <= (w["s"] + w["e"]) / 2 <= b + 0.05]  # fmt: skip
+
+                # A long word with a break inside hides a second start. Read both sides alone.
+                words = hearing.whole(sorted(words, key=lambda w: w["s"]))
+                words, unclear = hearing.deepen(words, db, level, info.duration, again)
         except media.SILENT as exc:
             detail = " ".join(str(exc).split())[:140]
             words, problem = (
@@ -148,6 +167,7 @@ def analyse(path, language, hear, cache=None, step=0.1, tag=""):
         "words": sorted(words, key=lambda w: w["s"]),
         "model": model,
         "problem": problem,
+        "unclear": unclear,
     }
     data["text"] = ocr.timeline(path, step)
     if stored:
@@ -319,6 +339,19 @@ def clean_start(c, rule):
             f"Beim ersten Bild läuft bereits Ton. Bruch bei {at:.2f} s, neuer Einsatz bei {onset:.2f} s.",
             evidence,
         )
+    # Behind a spoken notice the talk has its own beginning. The notice itself is none.
+    for at, until, onset in sound.get("hard_starts") or []:
+        if any(a - 0.3 <= at < b - 0.05 for a, b in spoken):
+            continue
+        if not spoken and at < 0.3:
+            continue
+        rest = " ".join(w["w"] for w in words if (w["s"] + w["e"]) / 2 < until)
+        evidence.update(ton_ab=at, ton_bis=until, neuer_einsatz=onset, pegel_db=sound["level"], rest=rest)  # fmt: skip
+        return (
+            FAILED,
+            f"Nach der Stille beginnt der Ton bei {at:.2f} s mitten in einem Wort. Bruch bei {until:.2f} s, erster ganzer Einsatz bei {onset:.2f} s.",
+            evidence,
+        )
     if need_speech(c.data) or not words:
         return (
             OPEN,
@@ -332,9 +365,8 @@ def clean_start(c, rule):
     )
 
 
-def hook(c, rule):
-    if missing := need_text(c.data):
-        return missing
+def opening(c):
+    """The title card of the first seconds: (reading, text). None without one."""
     seconds = c.profile.get("hook_seconds", 2)
     # An opening is centred and goes away again. Lettering of the scene does neither.
     found = [
@@ -345,10 +377,24 @@ def hook(c, rule):
         and p["last"] < max(seconds + 2, 4)
     ]
     if not found:
-        return FAILED, "In den ersten Sekunden steht kein eigener Einstieg im Bild.", {}
+        return None
+    # Two lines of one card are read as two texts.
     best = max(found, key=lambda p: p["last"] - p["first"])
+    card = [p for p in found if abs(p["first"] - best["first"]) <= 0.3 and abs(p["last"] - best["last"]) <= 0.3]  # fmt: skip
+    card.sort(key=lambda p: p["y"] if "y" in p else p["box"][1])
+    joined = " ".join(p["text"] for p in card)
     # The reader often takes a dollar sign in front of a figure for an „S“.
-    text = re.sub(r"(?<!\w)S(?=\d)", "$", best["text"])
+    return best, re.sub(r"(?<!\w)S(?=\d)", "$", joined).replace(" Al ", " AI ")
+
+
+def hook(c, rule):
+    if missing := need_text(c.data):
+        return missing
+    seconds = c.profile.get("hook_seconds", 2)
+    card = opening(c)
+    if not card:
+        return FAILED, "In den ersten Sekunden steht kein eigener Einstieg im Bild.", {}
+    best, text = card
     evidence = {
         "gelesen": text,
         "von": best["first"],
@@ -538,7 +584,8 @@ def notice(c, rule):
             else silence(end - 0.1, other + 0.1)
         )
         evidence[f"stille_{label}"] = round(pause, 2)
-        if gap < 1.5 and pause < hearing.SAFETY:
+        # Real silence between both separates them. The studio itself keeps more distance.
+        if gap < 1.5 and pause < APART:
             problems.append(
                 f"keine Pause zum Gespräch {label} (längste Stille {pause:.2f} s)"
             )
@@ -551,7 +598,9 @@ def notice(c, rule):
                     spoken[-1]["e"] / hearing.STEP
                 )
             ]
-            if part:
+            # Silence between notice and talk is no lowered speech.
+            part = [v for v in part if v > level - 22]
+            if len(part) >= 10:
                 loud = sorted(part)[int(len(part) * 0.65)]
                 evidence["pegel_danach_db"] = loud
                 if loud < level - 6:
@@ -828,7 +877,192 @@ def whole(c, rule):
     )
 
 
+def hook_claims(c, rule):
+    """What the opening claims against what is said: figures, time relation, person, cause."""
+    if missing := need_text(c.data) or need_speech(c.data):
+        return missing
+    card = opening(c)
+    if not card:
+        return OPEN, "Kein eigener Einstieg gelesen. Bild der ersten zwei Sekunden ansehen.", {}  # fmt: skip
+    text = card[1]
+    spoken = " ".join(w["w"] for w in c.data["speech"]["words"])
+    doubts = polish.hook_check(text, spoken)
+    evidence = {"gelesen": text, "zweifel": doubts, "belege": claims.relations(spoken)}
+    if doubts:
+        reasons = "; ".join(f"„{d['raw']}“: {polish.REASONS[d['reason']]}" for d in doubts)  # fmt: skip
+        return FAILED, f"Einstieg „{text}“ ist nicht belegt. {reasons}.", evidence
+    return PASSED, f"Einstieg „{text}“ widerspricht keiner gehörten Aussage.", evidence
+
+
+def _groups(tokens, groups):
+    return [
+        g for g in groups if not any(hearing.alike(t, x) for t in tokens for x in g)
+    ]
+
+
+def mentions(c, rule):
+    """Whether the features of a statement are still said in this passage, and shown if asked."""
+    if missing := need_speech(c.data):
+        return missing
+    a, b = c.window
+    near = [t["t"] for t in said(c.data, a, b, pad=rule.get("pad", 0.6))]
+    evidence = {"gehört": " ".join(near)}
+    lost = _groups(near, rule["all"])
+    if rule.get("phrase"):
+        want = hearing.canon(rule["phrase"])
+        hits = occurrences(said(c.data, a, b, pad=0.6), want)
+        evidence["treffer"] = [[round(x, 2), round(y, 2)] for x, y in hits]
+        if not hits:
+            return OPEN, f"„{rule['phrase']}“ in dieser Passage nicht erkannt. Anhören, ob die Aussage erhalten ist.", evidence  # fmt: skip
+        if c.data["text"] is not None:
+            lines = [l for l in lines_of(c.data) if l[1] > hits[0][0] - 0.8 and l[0] < hits[-1][1] + 0.8]  # fmt: skip
+            shown = " ".join(l[2] for l in lines)
+            # Read back from a picture two words often come without their space.
+            solid = ocr.fold(shown)
+            tokens_ = hearing.canon(shown)
+            spelled = [ocr.fold(t) for t in rule["phrase"].split()]
+            if not all(t in solid for t in spelled) and not all(w in tokens_ for w in want):  # fmt: skip
+                return FAILED, f"„{rule['phrase']}“ ist zu hören, steht aber nicht im Untertitel.", evidence  # fmt: skip
+    if lost:
+        wanted = ", ".join("/".join(g[:3]) for g in lost)
+        return OPEN, f"In dieser Passage nicht erkannt: {wanted}. Anhören, ob der Zusammenhang noch verständlich ist.", evidence  # fmt: skip
+    return PASSED, "Zusammenhang in der Passage hörbar: " + ", ".join(
+        next(x for x in g if any(hearing.alike(t, x) for t in near)) for g in rule["all"]
+    ) + ("" if not rule.get("phrase") else f", „{rule['phrase']}“ hör- und lesbar") + ".", evidence  # fmt: skip
+
+
+def single_start(c, rule):
+    """A phrase that is begun twice in a row is a false start, whatever follows the first one."""
+    if missing := need_speech(c.data):
+        return missing
+    a, b = c.window
+    region = said(c.data, a, b, pad=0.6)
+    hits = occurrences(region, hearing.canon(rule["head"]))
+    evidence = {"gehört": " ".join(t["t"] for t in region), "anläufe": [[round(x, 2), round(y, 2)] for x, y in hits]}  # fmt: skip
+    close = [(x, y) for x, y in zip(hits, hits[1:], strict=False) if y[0] - x[1] < rule.get("within", 4)]  # fmt: skip
+    if close:
+        return FAILED, f"„{rule['head']}“ wird {len(hits)}-mal angesetzt ({', '.join(f'{x:.1f} s' for x, _ in hits)}).", evidence  # fmt: skip
+    if not hits:
+        return OPEN, f"„{rule['head']}“ nicht erkannt. Anhören, ob der Satz sauber und mit Bezug beginnt.", evidence  # fmt: skip
+    after = [t["t"] for t in region if t["s"] >= hits[-1][0]][:10]
+    if _groups(after, [rule["then"]]):
+        return OPEN, f"Ein Anlauf, aber „{rule['then'][0]}“ danach nicht erkannt. Stelle anhören.", evidence  # fmt: skip
+    return PASSED, f"Ein Anlauf bei {hits[0][0]:.1f} s, der Bezug „{rule['then'][0]}“ folgt.", evidence  # fmt: skip
+
+
+def repaired(c, rule):
+    """A corrected word: the broken first attempt is gone, the corrected form and its sentence stay."""
+    if missing := need_speech(c.data):
+        return missing
+    a, b = c.window
+    region = said(c.data, a, b, pad=0.6)
+    want = hearing.canon(rule["phrase"])
+
+    def same(x, y):
+        return x == y or x.rstrip("s") == y.rstrip("s")
+
+    hits = [
+        k for k in range(len(region) - len(want) + 1)
+        if all(same(region[k + n]["t"], w) for n, w in enumerate(want))
+    ]  # fmt: skip
+    times = [region[k]["s"] for k in hits]
+    evidence = {"gehört": " ".join(t["t"] for t in region), "treffer": times}
+    unclear = [
+        u for u in c.data["speech"].get("unclear") or [] if u[0] < b and u[1] > a
+    ]
+    if len(hits) > 1:
+        return FAILED, f"„{rule['phrase']}“ wird {len(hits)}-mal angesetzt ({', '.join(f'{t:.1f} s' for t in times)}).", evidence  # fmt: skip
+    if unclear:
+        return OPEN, f"Bei {unclear[0][0]:.1f} s steckt eine Pause in einem gedehnten Wort. Anhören, ob der Anlauf doppelt ist.", evidence  # fmt: skip
+    if not hits:
+        return OPEN, f"„{rule['phrase']}“ nicht erkannt. Passage anhören.", evidence
+    final = region[hits[0] + len(want) - 1]["t"]
+    rest = [t["t"] for t in region[hits[0] + len(want) :]][:12]
+    if final != want[-1]:
+        return OPEN, f"Gehört wurde „{final}“, erwartet ist „{want[-1]}“. Endung anhören.", evidence  # fmt: skip
+    if lost := _groups(rest, rule.get("with", [])):
+        return OPEN, f"Danach nicht erkannt: {', '.join(g[0] for g in lost)}. Anhören, ob der Satz vollständig ist.", evidence  # fmt: skip
+    return PASSED, f"„{rule['phrase']}“ einmal bei {times[0]:.1f} s, der Satz geht vollständig weiter.", evidence  # fmt: skip
+
+
+def closing(c, rule):
+    """The end of the file: a finished thought, no new question, no word cut off."""
+    if missing := need_speech(c.data):
+        return missing
+    spans = notice_spans(c.data, c.language)
+    words = [w for w in c.data["speech"]["words"] if not any(a <= (w["s"] + w["e"]) / 2 <= b for a, b in spans)]  # fmt: skip
+    if not words:
+        return OPEN, "Am Ende wurde kein Gespräch erkannt. Schluss anhören.", {}
+    last = [w["w"] for w in words[-14:]]
+    tail = rework.tail_question(words)
+    evidence = {"letzte_wörter": " ".join(last), "ton_bricht_ab": c.data["sound"]["cut_out"]}  # fmt: skip
+    if tail and tail["sure"]:
+        return FAILED, f"Ab {tail['s']:.1f} s beginnt eine neue Frage ohne Antwort: „{tail['text'][:80]}“.", dict(evidence, frage_ab=tail["s"])  # fmt: skip
+    if c.data["sound"]["cut_out"]:
+        return FAILED, f"Der Ton bricht am Ende mitten in der Sprache ab („… {' '.join(last[-4:])}“).", evidence  # fmt: skip
+    if tail:
+        return OPEN, f"Der Clip endet ab {tail['s']:.1f} s mit einer Frage: „{tail['text'][:80]}“. Anhören, ob sie rhetorisch ist.", evidence  # fmt: skip
+    if not re.search(r"[.!…]$", words[-1]["w"]) and rework.plain(words[-1]["w"]) in media.DANGLING:  # fmt: skip
+        return FAILED, f"Der letzte Satz bleibt offen („… {' '.join(last[-4:])}“).", evidence  # fmt: skip
+    return PASSED, f"Der Clip endet auf „… {' '.join(last[-6:])}“, ohne neue Frage.", evidence  # fmt: skip
+
+
+# A highlight may be this far from the sound. Above FAULT seconds ahead it is an error.
+AIM, FAULT = 0.25, 0.5
+
+
+def amount_sync(c, rule):
+    """The highlight of an amount against the moment it is said, both measured."""
+    if missing := need_speech(c.data) or need_text(c.data):
+        return missing
+    a, b = c.window
+    amount = hearing.canon(rule["amount"])[0]
+    spoken = [t for t in said(c.data, a, b, pad=0.6) if t["t"] == amount]
+    lines = [l for l in c.data["text"]["captions"] if l["end"] > a - 0.6 and l["start"] < b + 0.6 and any(amount in hearing.canon(v) for v in l["variants"])]  # fmt: skip
+    evidence = {"gesprochen": [[t["s"], t["e"]] for t in spoken], "zeilen": [[l["start"], l["end"], l["text"]] for l in lines]}  # fmt: skip
+    if not spoken or not lines:
+        what = "im Ton" if not spoken else "im Bild"
+        return OPEN, f"Der Betrag wurde in dieser Passage {what} nicht erkannt. Stelle ansehen und anhören.", evidence  # fmt: skip
+    db, level = np.array(c.data["sound"]["db"]), c.data["sound"]["level"]
+    worst = None
+    for line in lines:
+        token = next((t for v in line["variants"] for t in v.replace("-", " ").split() if hearing.canon(t) == [amount]), None)  # fmt: skip
+        token = token or next((w for v in line["variants"] for w in re.findall(r"[$€£]?\d[\d.,]*", v)), "")  # fmt: skip
+        seen = ocr.highlight(c.path, line, token) if token else None
+        if not seen or seen["active"] is None:
+            return OPEN, f"Die Hervorhebung bei {line['start']:.1f} s ist im Bild nicht messbar. Stelle ansehen.", evidence  # fmt: skip
+        word = min(spoken, key=lambda t: abs(t["s"] - seen["active"]))
+        start = hearing.onset(db, level, word)
+        lead = round(start - seen["active"], 2)
+        row = {"sichtbar_ab": seen["shown"], "hervorgehoben_ab": seen["active"], "gesprochen_ab": start, "erkannt_ab": word["s"], "vorlauf": lead}  # fmt: skip
+        evidence.setdefault("messung", []).append(row)
+        if worst is None or abs(lead) > abs(worst["vorlauf"]):
+            worst = row
+    text = f"Betrag hervorgehoben ab {worst['hervorgehoben_ab']:.2f} s, gesprochen ab {worst['gesprochen_ab']:.2f} s"  # fmt: skip
+    if worst["vorlauf"] > FAULT:
+        # Stable only if the recogniser does not hear the amount at the earlier moment too.
+        return FAILED, f"{text}. Die Zahl steht {worst['vorlauf']:.2f} s zu früh im Bild.", evidence  # fmt: skip
+    if abs(worst["vorlauf"]) > AIM:
+        return OPEN, f"{text}. Abweichung {worst['vorlauf']:+.2f} s liegt über dem Ziel von {AIM:.2f} s. Stelle prüfen.", evidence  # fmt: skip
+    return PASSED, f"{text}. Abweichung {worst['vorlauf']:+.2f} s.", evidence
+
+
 KINDS = {
+    "hook_claims": (
+        hook_claims,
+        "Texterkennung im Bild, Abgleich von Zahl, Zeitbezug, Person und Ursache mit dem Ton",
+    ),
+    "mentions": (mentions, "Spracherkennung je Passage, Texterkennung im Bild"),
+    "single_start": (single_start, "Spracherkennung je Passage"),
+    "repaired": (
+        repaired,
+        "Spracherkennung je Passage, beide Seiten einer inneren Pause einzeln",
+    ),
+    "closing": (closing, "Spracherkennung je Passage, Pegel am Dateiende"),
+    "amount_sync": (
+        amount_sync,
+        "Farbe der Hervorhebung je Einzelbild, Spracherkennung und Pegelanstieg",
+    ),
     "clean_start": (clean_start, "Pegel der Tonspur, Spracherkennung"),
     "hook": (hook, "Texterkennung im Bild, Abgleich mit dem Ton"),
     "text": (text, "Texterkennung im Bild"),
@@ -844,7 +1078,9 @@ KINDS = {
 }
 # These look at the first pictures and seconds of any export. Everything else is
 # found again by what is said there, even if its old passage began at zero.
-OPENING = {"clean_start", "hook"}
+OPENING = {"clean_start", "hook", "hook_claims"}
+# These look at the last seconds of any export, whatever is said there.
+ENDING = {"closing"}
 # Checked for every export, whatever the catalogue lists.
 ALWAYS = [
     ("datei", "format", "Format und Länge nach Profil, Datei vollständig."),
@@ -880,6 +1116,8 @@ def judge(case, check, rules, old=None, mapped=False):
             new = (0.0, length)
         elif window[0] == 0 and kinds <= OPENING:
             new = (0.0, min(window[1], length))
+        elif kinds <= ENDING:
+            new = (max(0.0, length - (window[1] - window[0])), length)
         else:
             new = locate(old, case.data, window) if old else None
     row = {
@@ -1115,6 +1353,57 @@ def show(body):
         print("Erneut ausführen: " + summary["retry"])
 
 
+def package(args):
+    """Every catalogue of a package on its own, then one table. One failure stops no other run.
+
+    The folder holds „Kataloge/*.json“ and „Referenzen/“. `--new A=FILE` compares the new
+    export of catalogue A with its old one.
+    """
+    folder, reports = Path(args.package), Path(args.reports or Path(args.package) / "Berichte")  # fmt: skip
+    if ROOT in reports.resolve().parents or reports.resolve() == ROOT:
+        raise Stop("Die Berichte enthalten erkannten Text und müssen außerhalb des Repositorys liegen.")  # fmt: skip
+    catalogues = sorted((folder / "Kataloge").glob("*.json"))
+    if not catalogues:
+        raise Stop("Im Ordner „Kataloge“ liegt kein Abnahmekatalog.")
+    fresh = {}
+    for item in args.new or []:
+        name, _, path = item.partition("=")
+        if not path or name not in {c.stem for c in catalogues}:
+            raise Stop("Neue Exporte als NAME=DATEI angeben, NAME ist der Katalog ohne Endung.")  # fmt: skip
+        fresh[name] = path
+    codes, lines = {}, ["| Katalog | Prüfung | Anmerkung | Befund | Messbeleg |", "|---|---|---|---|---|"]  # fmt: skip
+    for path in catalogues:
+        try:
+            known = json.loads(path.read_text("utf-8")).get("reference", {}).get("filename", "")  # fmt: skip
+        except (OSError, ValueError, AttributeError):
+            known = ""
+        media_file = folder / "Referenzen" / known
+        report = reports / f"{path.stem}-{'vergleich' if path.stem in fresh else 'alt'}.json"  # fmt: skip
+        one = argparse.Namespace(**vars(args) | {
+            "reference": str(media_file), "candidate": fresh.get(path.stem), "manifest": str(path), "report": str(report),
+        })  # fmt: skip
+        print(f"\n=== Katalog {path.stem} ===")
+        try:
+            # A catalogue may only name a file of its own package.
+            if not known or Path(known).name != known:
+                raise Stop("Der Katalog nennt keine gültige Referenzdatei.")
+            codes[path.stem] = run(one)
+        except Stop as exc:
+            print(f"Abnahme nicht möglich: {exc}", file=sys.stderr)
+            codes[path.stem] = 2
+            lines.append(f"| {path.stem} | – | – | blockiert | {exc} |")
+            continue
+        for row in json.loads(report.read_text("utf-8"))["checks"]:
+            note = {"fail": "Fehler", "pass": "in Ordnung"}.get(row["label"], "–")
+            text = row["observation"].replace("|", "/")
+            lines.append(f"| {path.stem} | {row['id']} | {note} | {row['result']} | {text} |")  # fmt: skip
+    overview = reports / "uebersicht.md"
+    overview.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    print("\nRückgabewerte: " + ", ".join(f"{k} = {v}" for k, v in codes.items()))
+    print(f"Übersicht: {overview}")
+    return next((c for c in (2, 1, 3) if c in codes.values()), 0)
+
+
 def main(argv=None):
     options = argparse.ArgumentParser(
         prog="studio.acceptance",
@@ -1122,10 +1411,15 @@ def main(argv=None):
     )
     options.add_argument("--reference", help="bekannter, fehlerhafter Export (MP4)")
     options.add_argument("--candidate", help="neuer Export (MP4)")
-    options.add_argument("--manifest", required=True, help="Abnahmekatalog (JSON)")
+    options.add_argument("--manifest", help="Abnahmekatalog (JSON)")
+    options.add_argument("--report", help="Bericht (JSON), außerhalb des Repositorys")
     options.add_argument(
-        "--report", required=True, help="Bericht (JSON), außerhalb des Repositorys"
-    )
+        "--package", help="Ordner mit „Kataloge“ und „Referenzen“: alle Läufe nacheinander"
+    )  # fmt: skip
+    options.add_argument("--reports", help="Ordner für die Berichte eines Pakets")
+    options.add_argument(
+        "--new", action="append", metavar="NAME=DATEI", help="neuer Export zu einem Katalog des Pakets"
+    )  # fmt: skip
     options.add_argument(
         "--criteria",
         default=str(CRITERIA),
@@ -1148,8 +1442,10 @@ def main(argv=None):
         help="Abstand der gelesenen Bilder in Sekunden",
     )
     args = options.parse_args(argv)
+    if not args.package and not (args.manifest and args.report):
+        options.error("--manifest und --report angeben, oder --package für ein ganzes Paket")  # fmt: skip
     try:
-        return run(args)
+        return package(args) if args.package else run(args)
     except Stop as exc:
         print(f"Abnahme nicht möglich: {exc}", file=sys.stderr)
         return 2
