@@ -47,3 +47,42 @@ Der Ausgangsstand war weiter als der Referenzcommit `4c045cd` des Auftrags. Befu
 ## Nächster Schritt
 
 Unter Windows starten und die Tabelle „Abnahme unter Windows" abarbeiten. Danach ein Test mit eigenem Schlüssel und einem Limit von 1 USD.
+
+# Nachtrag 02.01.2027 · Automatische Suche, Feinschnitt, Abnahme
+
+Ausgangspunkt `ec9253b` · Ausgangsmessung 290 Studio-Tests und 207 Projekttests bestanden, keine vorbestehenden Fehler
+
+## Ursache des Abbruchs
+
+Bei einem gewünschten Clip gab `media.prepare` nur den lokal Erstplatzierten zurück. Den breiteren Vorrat gab es nur bei Stapeln. Die Cloud bewertete deshalb genau eine Stelle. Ein einziges Nein bei `use`, `standalone` oder `faithful` beendete den Lauf mit „Das Material enthält laut Bewertung keine eigenständige Aussage“. Bei 20 Bewertungen je Antwort hätte außerdem das Ausgabelimit von 5.000 Token nicht gereicht. Die tatsächliche Begründung des historischen Laufs liegt nicht vor.
+
+| Nachgestellter Fall | Vorher bewertet | Nachher bewertet |
+|---|---|---|
+| Erster unverständlich, zweiter gut, dritter hervorragend | 1 Stelle, Abbruch | 4 Stellen, der dritte gewinnt |
+| Erste Runde vollständig abgelehnt, gute Stelle am Ende | 1 Stelle, Abbruch | 15 Stellen in zwei Runden, die gute gewinnt |
+
+## Aufbau
+
+| Modul | Aufgabe |
+|---|---|
+| `search` | Abschnitte, Abdeckung, Prüfung der Themenfunde, Zusammenführen, feste Regeln, Gründe. Ohne Modell und Dateien testbar |
+| `selection` | Anfragen, Pakete, Runden, Budget, Bericht, Nachsuche, Übernahme von Hand |
+| `cutlist` | Schema, Zulassung vor Rangfolge, Punkteraster, stabile Wahl |
+| `refine` | Versioniertes Schema für Kürzungen, lokale Prüfung jeder Operation, eine Schnittliste, Entscheidungen von Hand |
+| `hearing` | Stimmvergleich, Brüche in gedehnten Wörtern, harter Einsatz nach Stille, Einsatz eines Worts |
+| `claims` | Zeitbezug, gezähltes Wort, Person und Ursache in Hook und Titel |
+| `acceptance` | Sieben neue generische Kriterien, Farbmessung der Hervorhebung, Paketlauf |
+
+## Entscheidungen
+
+- **Keine neue Tabelle.** Der Suchbericht liegt als `search.json` im Auftragsordner, die Zusammenfassung am Auftrag. So bleibt der Rückweg zur vorherigen Version ohne Umbau der Datenbank möglich.
+- **Neue Aufgaben starten lokal.** Eine bestehende Cloud-Freigabe für die Bewertung gilt nicht für das ganze Transkript.
+- **Die technische Schneidbarkeit misst das Studio.** Ein Textmodell kann Pausen nicht hören.
+- **Gewählte Zeitbereiche ändert niemand still.** Früher konnte ein Modellvorschlag Anfang und Ende innerhalb des Fensters verschieben. Jetzt ist das nur noch ein Hinweis.
+- **Zu kurze Vorschläge werden abgelehnt.** Vorher wurden sie mit dem folgenden Ton auf die Mindestlänge gedehnt.
+
+## Offen
+
+- Kein Lauf gegen ein echtes Sprachmodell und kein Neuschnitt aus dem Original. Die Auswahlqualität ist damit nicht belegt
+- Sprecherwechsel kommen aus Bildwechseln und einem Stimmvergleich, nicht aus einer Sprechertrennung. Im Zweifel bleibt es beim Vorschlag
+- Windows-Punkte stehen in `WINDOWS.md` unter „Abnahme unter Windows“

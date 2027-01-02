@@ -36,6 +36,8 @@ KINDS = {
     "double": ("cut.repetition", "audio", "listen"),
     "sync": ("caption.timing", "audio", "listen"),
     "hook": ("opening.evidence", "text", "edit_text"),
+    "stale": ("cut.outdated", "transcript", "compare_cut"),
+    "refine": ("cut.checked", "text_model", "watch"),
 }
 
 
@@ -91,6 +93,7 @@ def brands(words, terms, where="Untertitel"):
 def texts(job, edit, words):
     """Title, opening and description against the words that are really in the clip."""
     found, spoken = [], " ".join(w["w"] for w in words) or job.get("text", "")
+    people = (job.get("rules") or {}).get("persons") or []
     body = (job.get("description") or "").removeprefix(job.get("prefix") or "")
     for field, label, value in (
         ("title", "Titel", job.get("title") or ""),
@@ -99,7 +102,7 @@ def texts(job, edit, words):
     ):
         items = claims.unsupported(value, spoken) if spoken else []
         if field == "hook" and spoken:
-            for item in polish.hook_check(value, spoken):
+            for item in polish.hook_check(value, spoken, people):
                 if item["reason"] in ("missing", "limit"):
                     continue
                 found.append(
@@ -114,6 +117,13 @@ def texts(job, edit, words):
                         observed=item["raw"],
                     )
                 )
+        elif spoken:
+            # Time relation, counted noun, person and cause of title and description.
+            for item in claims.twisted(value, spoken, people):
+                found.append(
+                    entry("check", "claim", 0, f"{label}: {polish.REASONS[item['reason']]}",
+                          f"„{item['raw']}“ im Feld {label} mit dem Gespräch vergleichen.", field=field, observed=item["raw"])
+                )  # fmt: skip
         for item in items:
             missing = item["reason"] == "missing"
             found.append(
@@ -379,6 +389,24 @@ def collect(job, edit=None, similar=()):
         found.append(
             entry("check", "doubt", 0, "KI zweifelt an diesem Ausschnitt", job["doubt"])
         )
+    if job.get("unrated"):
+        found.append(
+            entry("check", "doubt", 0, "Ohne KI-Bewertung ausgewählt",
+                  f"{job['unrated']} Aussage und Zusammenhang selbst prüfen.")
+        )  # fmt: skip
+    if job.get("advice"):
+        tip = job["advice"]
+        found.append(
+            entry("hint", "doubt", 0, "Vorschlag für Anfang und Ende",
+                  f"{tip['start']:.1f} bis {tip['end']:.1f} s der Aufnahme. {tip['reason']} Deine Auswahl bleibt unverändert, "
+                  "übernehmen lässt sich der Vorschlag unter „Anfang und Ende“.")
+        )  # fmt: skip
+    for item in (heard or {}).get("leads", []):
+        found.append(
+            entry("hint", "sync", item["t"], "Hervorhebung einer Zahl weicht leicht ab",
+                  f"„{item['text']}“ leuchtet {abs(item['lead']):.2f} s {'vor' if item['lead'] > 0 else 'nach'} dem Ton. Ziel sind höchstens 0,25 s.",
+                  observed=item["text"])
+        )  # fmt: skip
     if edit is not None and job.get("layout"):
         logo = job.get("logo_box") if job.get("rendered_logo") else None
         used = layout.elements(
@@ -496,6 +524,19 @@ def collect(job, edit=None, similar=()):
             )
         plan = rework.plan(edit, job.get("lead", 0))
         for item in edit["cuts"]:
+            if item.get("stale"):
+                found.append(
+                    entry("check", "stale", rework.place(item["start"], plan), "Kürzung beruht auf geänderten Wörtern",
+                          f"Entfernt wurde „{item['text'][:80]}“. Übergang anhören oder die Kürzung zurücknehmen.", suggestion=item["id"])
+                )  # fmt: skip
+            if item.get("declined"):
+                # A person compared it and decided. It is not asked again.
+                continue
+            if item["kind"] == "end" and not item["applied"]:
+                found.append(
+                    entry("check", "end", rework.place(item["start"], plan), "Neue Frage am Ende",
+                          item["reason"] + " Varianten vergleichen.", suggestion=item["id"])
+                )  # fmt: skip
             if item["kind"] == "repeat" and not item["applied"]:
                 found.append(
                     entry(
@@ -518,6 +559,10 @@ def collect(job, edit=None, similar=()):
                         suggestion=item["id"],
                     )
                 )
+    if edit is not None and (edit.get("refine") or {}).get("error"):
+        found.append(
+            entry("hint", "refine", 0, "Feinschnitt nicht durch die KI geprüft", edit["refine"]["error"] + " Die lokalen Vorschläge gelten weiter.")
+        )  # fmt: skip
     place = job.get("layout") or {}
     for key, label in (("caption", "Untertitel"), ("hook", "Einstieg")):
         if place.get(key + "_hidden", 0) > 0.25 and (

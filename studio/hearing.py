@@ -7,6 +7,7 @@ recognised in short, bounded windows. Nothing is derived from a file name or a f
 second.
 """
 
+import re
 import subprocess
 from difflib import SequenceMatcher
 
@@ -91,6 +92,81 @@ def cut_in(db, level, within=1.1):
     return None
 
 
+def hard_starts(db, level, quiet=-85.0, least=8, until=12.0):
+    """Sound that jumps out of digital silence and breaks off again: [(start, break, next onset)].
+
+    A still opening in front of the talk is digitally silent. A clean first word follows
+    the room tone of its recording, the rest of a cut word is loud at once.
+    """
+    found, run = [], 0
+    for i, value in enumerate(db[: round(until / STEP)]):
+        if value < quiet:
+            run += 1
+            continue
+        if run >= least:
+            part = cut_in(db[i:], level)
+            if part:
+                at = i * STEP
+                found.append(
+                    (round(at, 2), round(at + part[0], 2), round(at + part[1], 2))
+                )
+        run = 0
+    return found
+
+
+def calm(db, level, t, depth=6.0):
+    """Whether a cut at t meets a moment that is clearly quieter than the talk."""
+    i = round(t / STEP)
+    part = db[max(0, i - 2) : i + 3]
+    return not len(part) or float(part.min()) < level - depth
+
+
+def voice(sound, a, b):
+    """Pitch in Hz and the spread of energy over the speech bands of one short passage."""
+    part = sound[int(a * RATE) : int(b * RATE)]
+    size, hop = int(0.04 * RATE), int(0.02 * RATE)
+    if len(part) < 4 * size:
+        return None
+    frames = np.stack([part[i : i + size] for i in range(0, len(part) - size, hop)])
+    energy = np.sqrt((frames**2).mean(1))
+    frames = frames[energy > max(0.3 * float(np.percentile(energy, 90)), 1e-4)]
+    if len(frames) < 4:
+        return None
+    frames = frames * np.hanning(size)
+    spectrum = np.abs(np.fft.rfft(frames, 2 * size)) ** 2
+    near = np.fft.irfft(spectrum)[:, :size]
+    low, high = RATE // 380, RATE // 65
+    lag = near[:, low:high].argmax(1) + low
+    clear = near[np.arange(len(near)), lag] / (near[:, 0] + 1e-12) > 0.35
+    pitch = float(np.median(RATE / lag[clear])) if clear.sum() >= 4 else None
+    edges = np.geomspace(150, 6500, 21) * 2 * size / RATE
+    bands = np.array(
+        [
+            spectrum[:, int(x) : max(int(x) + 1, int(y))].sum()
+            for x, y in zip(edges, edges[1:], strict=False)
+        ]
+    )
+    bands = np.log10(bands + 1e-9)
+    return pitch, bands - bands.mean()
+
+
+def same_voice(sound, one, two):
+    """True or False when two passages clearly have the same or another speaker, else None."""
+    first, second = voice(sound, *one), voice(sound, *two)
+    if not first or not second:
+        return None
+    alike = float(np.corrcoef(first[1], second[1])[0, 1])
+    if first[0] and second[0]:
+        apart = abs(np.log2(first[0] / second[0]))
+        # A doubled or halved pitch is a slip of the measurement, not another person.
+        apart = min(apart, abs(apart - 1))
+        if apart > 0.5 or (apart > 0.3 and alike < 0.8):
+            return False
+        if apart < 0.2 and alike > 0.85:
+            return True
+    return None if alike > 0.6 else False
+
+
 def audible(path):
     """First and last moment of real sound in a recording, such as the spoken notice."""
     db = envelope(samples(path))
@@ -138,6 +214,65 @@ def suspects(words, heard, duration):
     )
     # A long passage without captions needs a person, not another guess.
     return [(round(a, 3), round(b, 3)) for a, b in merged if 0.3 <= b - a <= 12]
+
+
+def breaks(words, db, level, longest=0.9, least=0.12):
+    """Words that hold a real break inside: a second start was read into one word.
+
+    Returns [(index, moment of the break)]. A recogniser that reads on smooths „file
+    format, file formats“ into one long word. Its own break gives it away.
+    """
+    found = []
+    for i, word in enumerate(words):
+        if word["e"] - word["s"] < longest:
+            continue
+        a, b = round((word["s"] + 0.2) / STEP), round((word["e"] - 0.1) / STEP)
+        best = run = end = 0
+        for k in range(a, min(b, len(db))):
+            run = run + 1 if db[k] < level - 14 else 0
+            if run > best:
+                best, end = run, k
+        if best * STEP >= least:
+            found.append((i, round((end - best / 2) * STEP, 2)))
+    return found
+
+
+def halves(words, i, at, duration, reach=3):
+    """The two windows around a break, each long enough to recognise its own start."""
+    first, last = max(0, i - reach), min(len(words) - 1, i + reach)
+    while first < i and words[first + 1]["s"] - words[first]["e"] > 0.6:
+        first += 1
+    while last > i and words[last]["s"] - words[last - 1]["e"] > 0.6:
+        last -= 1
+    left = (max(0.0, words[first]["s"] - 0.1), at)
+    right = (at, min(duration, words[last]["e"] + 0.15))
+    return (first, last), left, right
+
+
+def deepen(words, db, level, duration, hear):
+    """Read every word with a break inside once more, both sides on their own.
+
+    `hear(start, end)` returns recognised words. The new reading only counts when it
+    still holds the words around the break, otherwise the place stays as it was.
+    Returns (words, places that stayed unclear).
+    """
+    words, unclear, done = [dict(w) for w in words], [], []
+    for _ in range(12):
+        open_ = [b for b in breaks(words, db, level) if not any(abs(b[1] - d) < 0.2 for d in done)]  # fmt: skip
+        if not open_:
+            break
+        i, at = open_[0]
+        done.append(at)
+        (first, last), left, right = halves(words, i, at, duration)
+        got = [w for span in (left, right) for w in hear(*span)]
+        before = canon(" ".join(w["w"] for w in words[first : last + 1]))
+        after = canon(" ".join(w["w"] for w in whole(got)))
+        kept = sum(any(alike(b, a) for a in after) for b in before)
+        if not got or kept < 0.7 * len(before) or len(after) <= len(before):
+            unclear.append([words[i]["s"], words[i]["e"]])
+            continue
+        words[first : last + 1] = [dict(w, split=True) for w in whole(got)]
+    return sorted(words, key=lambda w: w["s"]), unclear
 
 
 def key(text):
@@ -192,7 +327,15 @@ def merge(words, found, flagged=()):
 
 def windows(spans, duration, longest=8.0):
     """One window per spoken passage, so a second start is recognised on its own."""
-    merged = tighten._merge([(a, b) for a, b in spans if b - a >= 0.15], 0.3)
+    merged = []
+    for a, b in sorted((a, b) for a, b in spans if b - a >= 0.15):
+        # The notice and the first words of the talk are close together. Recognised in
+        # one piece, the recogniser tends to drop one of them.
+        gap = 0.18 if merged and merged[-1][1] < 4.0 else 0.3
+        if merged and a <= merged[-1][1] + gap:
+            merged[-1] = (merged[-1][0], max(b, merged[-1][1]))
+        else:
+            merged.append((a, b))
     if not merged:
         merged = [(0.0, duration)]
     result = []
@@ -210,6 +353,40 @@ def windows(spans, duration, longest=8.0):
             for k in range(pieces)
         ]
     return result
+
+
+def whole(words):
+    """Join figures a recogniser splits into pieces: „$10“ and „,000.“ are one amount."""
+    result = []
+    for word in words:
+        last = result[-1] if result else None
+        if (
+            last
+            and word["s"] - last["e"] <= 0.4
+            and re.fullmatch(r"[.,]\d+\W*", word["w"])
+            and re.search(r"\d$", last["w"])
+        ):
+            last.update(w=last["w"] + word["w"], e=word["e"])
+        else:
+            result.append(dict(word))
+    return result
+
+
+def onset(db, level, word, radius=0.35):
+    """Measured beginning of a spoken word: the rise out of the nearest quieter moment.
+
+    Recognisers place the start of a word up to a few tenths too early behind a pause.
+    Without a clear rise the recognised time stays.
+    """
+    a = max(0, round((word["s"] - 0.1) / STEP))
+    b = min(len(db), round(min(word["e"], word["s"] + 2 * radius) / STEP))
+    low = None
+    for i in range(a, b):
+        if db[i] < level - 12:
+            low = i
+        elif low is not None and db[i] > level - 9 and i - low <= 12:
+            return round(i * STEP, 2)
+    return word["s"]
 
 
 # --- the finished file against its captions -----------------------------------
@@ -441,7 +618,7 @@ def compare(spoken, lines, words=None, ignore=()):
         )
     shown_words = tokens(words) if words else None
     targets = (
-        [(w["s"], w["e"], w["t"], 0.6, 0.6) for w in shown_words]
+        [(w["s"], w["e"], w["t"], 0.5 if w["t"][0].isdigit() else 0.6, 0.6) for w in shown_words]
         if shown_words
         else [(a, b, t, 1.5, 0.7) for a, b, toks in shown for t in toks]
     )
@@ -491,6 +668,28 @@ def compare(spoken, lines, words=None, ignore=()):
             seen.add(mark)
             result.append(item)
     return result
+
+
+def leads(spoken, words, db=None, level=None, limit=0.25):
+    """How far the highlight of a spoken amount is from its sound: [{t, text, lead}].
+
+    Only amounts that are said once around that moment can be measured. `limit` is the
+    aim, more than half a second ahead is a fault that `compare` reports.
+    """
+    said, found = tokens(spoken), []
+    for word in tokens(words):
+        if not word["t"][0].isdigit():
+            continue
+        near = [t for t in said if t["t"] == word["t"] and abs(t["s"] - word["s"]) < 3]
+        if len(near) != 1:
+            continue
+        start = near[0]["s"]
+        if db is not None and len(db):
+            start = onset(db, level, near[0])
+        lead = round(start - word["s"], 2)
+        if abs(lead) > limit:
+            found.append({"t": round(word["s"], 2), "text": word["t"], "lead": lead})
+    return found
 
 
 # --- joints -------------------------------------------------------------------

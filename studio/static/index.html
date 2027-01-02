@@ -23,7 +23,7 @@
 <progress :value="s.meter.percent" max="100" :aria-label="s.meter.phase"></progress>
 <div class="line">
 <small v-if="s.meter.phase==='Whisper'">{{clock(s.meter.done)}} / {{clock(s.meter.total)}} Audio<span v-if="s.meter.cached"> · {{clock(s.meter.cached)}} aus Cache</span></small>
-<small v-else>{{s.meter.done}} / {{s.meter.total}} Clips bearbeitet</small>
+<small v-else>{{s.meter.done}} / {{s.meter.total}} {{s.meter.phase==='Themensuche'?'Abschnitte gelesen':'Clips bearbeitet'}}</small>
 <small>{{clock(s.meter.elapsed)}} vergangen · {{s.meter.phase}} {{s.meter.eta===null?'· Restzeit wird ermittelt':s.meter.eta===0?'abgeschlossen':'· noch ca. '+clock(s.meter.eta)}}</small>
 </div></section>
 <div role="status" v-else-if="busy" class="notice"><span class="pulse"></span>{{exporting?'MP4 speichern':s.busy||'Übertragen'}} … <strong v-if="s.brief_elapsed!=null">{{elapsed(s.brief_elapsed)}}</strong></div>
@@ -173,6 +173,7 @@
 <label>Referenz zur zeitlichen Orientierung<input v-model.trim="editor.rules.reference_url" placeholder="https://" maxlength="400"></label>
 <small>Links werden nie automatisch geöffnet. Eine Referenz ist keine Nutzungserlaubnis.</small>
 <label>Schnittanweisungen<textarea rows="2" v-model="editor.rules.cut_notes" maxlength="900"></textarea></label>
+<label class="check"><input type="checkbox" v-model="editor.rules.ranges_only">Nur die Zeitbereiche aus dem Briefing sind freigegeben, auch für die automatische Suche</label>
 <label class="check"><input type="checkbox" v-model="editor.rules.local_only">Nur auf diesem Rechner verarbeiten, keine Cloud-KI</label>
 <label class="check"><input type="checkbox" v-model="editor.rules.file_only">Nur freigegebene Originaldatei</label>
 <label class="check"><input type="checkbox" v-model="editor.rules.hook">Eigener Einstieg in den ersten 2 Sekunden</label>
@@ -210,7 +211,7 @@
 <small>Positiv verschiebt den Schnitt nach hinten. Einzelne Zeiten als MM:SS oder H:MM:SS.</small>
 <p v-if="cutError" class="warn">{{cutError}}</p>
 <p v-else-if="useCuts">Nur markierte Stellen · {{clock(audioLength)}} Audio</p>
-<p v-else>Keine Stelle markiert. Für die automatische Auswahl wird die gesamte Aufnahme ausgewertet.</p>
+<p v-else>Keine Stelle markiert. Für die automatische Auswahl {{releasedOnly?'zählen nur die '+editor.ranges.length+' freigegebenen Zeitbereiche':'wird die gesamte Aufnahme ausgewertet'}}.</p>
 </template>
 <p v-if="dirty">Vorgaben mit dem Briefing abgleichen und vor dem Schnitt speichern.</p>
 <button type="button" class="wide" @click="saveProfile()">{{dirty?'Profil prüfen & speichern':'Schnittliste speichern'}}</button>
@@ -252,7 +253,7 @@
 </div>
 <label>{{cid==='local'?'Eigene Hashtags (optional)':'Pflichttext & Hashtags'}}<input :key="specKey" v-model="renderTags" name="tags" placeholder="@Marke #Kampagne" maxlength="400"></label>
 <label class="check"><input type="checkbox" v-model="cache">Whisper-Transkripte lokal zwischenspeichern und wiederverwenden</label>
-<small v-if="!cutError">{{useCuts?clock(audioLength)+' ausgewählt':'Automatische Auswahl aus der gesamten Aufnahme'}} · Eine Untertiteldatei überspringt Whisper.</small>
+<small v-if="!cutError">{{useCuts?clock(audioLength)+' ausgewählt':releasedOnly?'Automatische Auswahl, laut Briefing nur aus den freigegebenen Zeitbereichen':'Automatische Auswahl aus der gesamten Aufnahme'}} · Eine Untertiteldatei überspringt Whisper.</small>
 <template v-if="cid!=='local'">
 <label class="check"><input type="checkbox" v-model="autoVoice">Werbehinweis mit Windows-Stimme einsprechen</label>
 <small>{{autoVoice?'Lokal auf Englisch oder Deutsch (bei automatischer Sprache Deutsch). Eine eigene WAV hat Vorrang.':'Eigene WAV wählen oder Werbehinweis im Originalton prüfen.'}}</small>
@@ -268,14 +269,17 @@
 <p v-if="cid==='local'">Eigenes Video · ohne Werbekennzeichnung · privater Testupload</p>
 <p v-else>Kampagnenclip · mit Werbekennzeichnung im Bild und auf YouTube</p>
 </div>
-<label class="check"><input type="checkbox" v-model="autoCut">Eindeutige Fehlstarts automatisch kürzen</label>
+<label v-if="profile==='speech'">Feinschnitt<select v-model="fineCut"><option v-for="(label,key) in fineModes" :key="key" :value="key">{{label}}</option></select></label>
+<small v-if="profile==='speech'">{{fineCut==='off'?'Nichts wird gekürzt. Lokal gefundene Fehlstarts stehen weiter als Vorschlag im Prüfbereich.':(fineCut==='auto'?'Nur belegbar überflüssige Anläufe, Füllwörter, Wortreste und stille Pausen werden gekürzt. Alles andere bleibt Vorschlag.':'Nichts wird von selbst gekürzt. Jede Stelle lässt sich einzeln vergleichen.')}}<template v-if="fineCut!=='off'&&useAI&&fineTarget"> Dafür gehen die Wörter des Ausschnitts mit Nummer und Zeit, Pausen, unsichere Stellen, mögliche Sprecherwechsel und der Text davor und danach an {{fineTarget}}. Kein Ton, kein Bild.</template><template v-else-if="fineCut!=='off'"> Ohne KI gelten nur die lokalen Regeln.</template></small>
 <label class="check"><input type="checkbox" v-model="autoFix">Eindeutige Schreibfehler nach der Prüfung automatisch korrigieren, höchstens zwei Runden</label>
 <label>Projektkopie des Originals für spätere Schnitte<select v-model.number="keepDays"><option :value="0">Nach dem Schnitt löschen</option><option :value="1">1 Tag behalten</option><option :value="7">7 Tage behalten</option><option :value="30">30 Tage behalten</option></select></label>
 <small v-if="sourceSize">{{keepDays?'Belegt '+size(sourceSize)+' bis '+stamp(s.now+keepDays*86400)+'.':'Spätere Neuschnitte fragen nach derselben Datei und vergleichen die Prüfsumme.'}}{{s.storage?.free!=null?' Frei sind '+size(s.storage.free)+'.':''}}</small>
+<p v-if="useAI&&!useCuts&&s.ai_view?.enabled&&topicTask?.provider==='local'&&selectTask?.provider!=='local'"><small>Die Themensuche über das ganze Transkript ist neu und steht auf „Lokal“. Ohne lokales Modell zählt die lokale Vorauswahl. Ändern unter <button type="button" class="link" @click="tab='Verbindungen'">KI &amp; Kosten</button>.</small></p>
 <div class="ai-box" v-if="s.ai_view?.enabled&&useAI"><strong>Cloud-Kosten dieses Auftrags</strong>
 <p v-if="active?.rules.local_only">Das Profil untersagt die Cloud. Es wird nichts gesendet.</p>
-<template v-else-if="Object.keys(s.ai_view.units).length"><p>Erwartet etwa {{usd(expected)}} für {{expectedClips}} Clips{{s.ai_view.units.transcribe?' und '+num(expectedMinutes)+' Minuten Ton':''}}. Eine Schätzung, kein Festpreis. Frei sind {{usd(budget?.left||0)}}.</p>
+<template v-else-if="Object.keys(s.ai_view.units).length"><p>Erwartet etwa {{usd(expected)}} für {{expectedClips}} Clips{{useCuts?'':', '+ratedPassages+' bewertete Passagen und angenommen '+talkMinutes+' Minuten Gespräch'}}{{s.ai_view.units.transcribe?' sowie '+num(sentMinutes)+' Minuten Ton':''}}. Eine Schätzung, kein Festpreis. Nach der Erkennung rechnet das Studio mit dem echten Umfang, Folgerunden eingeschlossen. Frei sind {{usd(budget?.left||0)}}.</p>
 <p>Gesendet werden · {{sending.join(' · ')}}</p>
+<p v-if="wholeText" class="warn">Die Themensuche sendet das Transkript der {{releasedOnly?'freigegebenen Zeitbereiche':'ganzen Aufnahme'}} als Text an {{topicTask.provider}}. Ton und Bild gehören nicht dazu.</p>
 <label>Höchstens freigeben in USD<input type="number" min="0" max="1000" step="0.01" v-model="aiCap" placeholder="Nur durch das Gesamtlimit begrenzt"></label></template>
 <p v-else>Keine Aufgabe nutzt derzeit die Cloud.</p></div>
 <label class="check"><input type="checkbox" required name="rights" value="true">Ich darf die Quelle beziehen, bearbeiten und {{cid==='local'?'für meinen Clip':'für diese Kampagne'}} verwenden.</label>
@@ -286,11 +290,31 @@
 </form>
 <section class="panel"><h2>Ergebnis der letzten Auswertung</h2>
 <template v-if="lastSource"><p>{{lastSource.campaign.name}} · {{stamp(lastSource.created)}}</p>
-<p><strong>{{lastSource.total||1}} {{(lastSource.total||1)===1?'eigenständige Aussage':'eigenständige Aussagen'}}</strong><span v-if="lastSource.wanted>1"> bei höchstens {{lastSource.wanted}} gewünschten Clips</span></p>
-<div v-for="j in jobs.filter(j=>j.batch===lastSource.batch)" :key="j.id" class="task"><div><strong>{{j.position}} · ab {{clock(j.start||0)}}</strong><p>{{(j.text||'').slice(0,110)}}</p><small v-if="j.why">Gewählt · {{j.why}}</small></div><button class="link" @click="open(j.id)">Prüfen</button></div>
+<template v-if="lastSource.search"><p><strong>{{lastSource.search.sentence||'Suche läuft.'}}</strong></p>
+<div class="states"><span><small>Modus</small><b>{{lastSource.search.mode==='timed'?'Gewählte Zeitbereiche':'Automatische Suche'}}</b></span>
+<span v-if="lastSource.search.sections.total"><small>Themensuche</small><b>{{lastSource.search.sections.done}} / {{lastSource.search.sections.total}} Abschnitte</b></span>
+<span v-if="lastSource.search.coverage!=null"><small>Quelle abgedeckt</small><b>{{num(lastSource.search.coverage*100)}} %</b></span>
+<span><small>Gefunden · bewertet</small><b>{{lastSource.search.found}} · {{lastSource.search.rated}}</b></span>
+<span><small>Abgelehnt · gewählt</small><b>{{lastSource.search.refused}} · {{lastSource.search.chosen}}</b></span>
+<span><small>Runden</small><b>{{lastSource.search.rounds}}</b></span>
+<span><small>Anfragen · wiederverwendet</small><b>{{requestsOf(lastSource.search).sent}} · {{requestsOf(lastSource.search).hits}}</b></span>
+<span v-if="lastSource.search.estimate"><small>Kosten · geschätzt</small><b>{{usd(lastSource.search.cost)}} · {{usd(lastSource.search.estimate[0])}} bis {{usd(lastSource.search.estimate[1])}}</b></span></div>
+<p v-for="n in lastSource.search.notes" :key="n" class="warn">{{n}}</p></template>
+<p v-else><strong>{{lastSource.total||1}} {{(lastSource.total||1)===1?'eigenständige Aussage':'eigenständige Aussagen'}}</strong><span v-if="lastSource.wanted>1"> bei höchstens {{lastSource.wanted}} gewünschten Clips</span></p>
+<div v-for="j in jobs.filter(j=>j.batch===lastSource.batch&&j.batch)" :key="j.id" class="task"><div><strong>{{j.position}} · ab {{clock(j.start||0)}}{{j.topic?' · '+j.topic:''}}</strong><p>{{(j.text||'').slice(0,110)}}</p><small v-if="j.why">Gewählt · {{j.why}}{{j.points!=null?' · '+num(j.points)+' von 100 Punkten':''}}</small></div><button class="link" @click="open(j.id)">Prüfen</button></div>
 <p v-if="lastSource.selection_warning" class="warn">Ohne KI-Bewertung ausgewählt · {{lastSource.selection_warning}}</p>
 <p v-if="lastSource.hearing?.warning" class="warn">Zweite Erkennung ausgelassen · {{lastSource.hearing.warning}}</p>
-<details v-if="lastSource.skipped?.length" open><summary>Nicht verwendet · {{lastSource.skipped.length}}</summary>
+<div v-if="emptySearch" class="finding"><strong>Keine Stelle hat alle Prüfungen bestanden</strong><p>Die Aufnahme und das Transkript liegen noch vor{{lastSource.keep_until?' bis '+stamp(lastSource.keep_until):''}}. Unten eine Stelle ansehen und trotzdem übernehmen oder mit anderen Grenzen suchen. Bereits bezahlte Antworten werden wiederverwendet.</p>
+<form class="fields" @submit.prevent="searchAgain"><label>Min. Sek.<input type="number" min="3" max="180" v-model.number="again.low" required></label><label>Max. Sek.<input type="number" min="3" max="180" v-model.number="again.high" required></label><label>Clips<input type="number" min="0" max="10" v-model.number="again.count" required></label><button class="wide" :disabled="busy">Erneut suchen</button></form>
+<button v-if="taken.length" type="button" class="primary wide" :disabled="busy" @click="takePassages">{{taken.length}} {{taken.length===1?'Stelle':'Stellen'}} als Entwurf schneiden</button></div>
+<video v-if="sourceAt" ref="sourcePlayer" class="source-player" :src="'/video/'+lastSource.id+'?version=source'" controls preload="metadata" playsinline @timeupdate="sourceTime"></video>
+<details v-if="openReport?.rows.length" :open="emptySearch"><summary>Alle geprüften Stellen · {{openReport.rows.length}}</summary>
+<div v-for="(r,i) in openReport.rows" :key="r.id+i" class="finding passage" :class="{done:r.decision==='chosen'}">
+<strong><button v-if="emptySearch&&r.end" type="button" class="time" @click="showSource(r)">{{clock(r.start)}}–{{clock(r.end)}}</button><span v-else-if="r.end" class="time">{{clock(r.start)}}–{{clock(r.end)}}</span> <span class="badge" :class="{chosen:'ok',left:'ok',refused:'fail',unrated:'open'}[r.decision]">{{decisions[r.decision]}}</span> {{r.topic||r.id}}{{r.score!=null?' · '+num(r.score)+' Punkte':''}}</strong>
+<p>{{r.reason}}</p><small class="quote">{{r.text}}</small><small>{{r.origin}}{{r.round>1?' · Runde '+r.round:''}}{{r.note?' · '+r.note:''}}</small>
+<details v-if="r.parts.length"><summary>Teilwerte</summary><div v-for="p in r.parts" :key="p.name" class="rule"><span>{{p.label}}</span><b>{{num(p.points)}} / {{num(p.of)}}</b><small v-if="p.why||p.quote">{{p.why}}{{p.quote?' · „'+p.quote+'“':''}}</small></div></details>
+<label v-if="emptySearch&&r.span" class="check"><input type="checkbox" :value="r.id" v-model="taken">Trotzdem als Entwurf übernehmen</label></div></details>
+<details v-else-if="lastSource.skipped?.length" open><summary>Nicht verwendet · {{lastSource.skipped.length}}</summary>
 <div v-for="x in lastSource.skipped" class="rule"><span>{{clock(x.start)}}–{{clock(x.end)}}</span><b>{{x.reason}}</b><small class="quote">{{x.text}}</small></div></details></template>
 <div v-else class="empty"><div class="frame"><div class="play">▷</div><div class="track"></div></div><h3>Hier steht, was das Studio gefunden hat</h3><p>Mit der Begründung für jede gewählte und jede ausgelassene Passage.</p></div>
 </section></div>
@@ -320,6 +344,7 @@
 <small v-if="saved">{{saved}}</small><p v-if="job.last_export">Letzter Export · {{job.last_export}}</p>
 <details v-if="job.duration"><summary>Herkunft und Technik</summary>
 <p>Ab {{num(job.start)}} s der Aufnahme · {{num(job.duration)}} s<br>{{job.recognition}} {{job.speech}}<br>{{job.ranker}}<span v-if="job.why"> · {{job.why}}</span></p>
+<div v-if="job.parts?.length"><strong>{{num(job.points)}} von 100 Punkten</strong><small> · redaktionelle Einschätzung, keine Prognose der Reichweite</small><div v-for="p in job.parts" :key="p.name" class="rule"><span>{{p.label}}</span><b>{{num(p.points)}} / {{num(p.of)}}</b><small v-if="p.why||p.quote">{{p.why}}{{p.quote?' · „'+p.quote+'“':''}}</small></div></div>
 <p v-if="job.fallback" class="warn">Standardmodell fehlgeschlagen. Ersatzmodell {{job.speech}} verwendet.</p>
 <p v-if="job.audit?.checks.length">{{job.audit.checks.join(' · ')}}</p><p v-if="job.framing">{{job.framing}}</p>
 <p v-if="job.voice_source">{{job.voice_source}}{{job.voice_mixed?' · ab '+num(job.voice_offset)+' s':''}}{{job.lead?' · Gespräch beginnt nach dem Hinweis':''}}</p>
@@ -367,15 +392,26 @@
 <div v-if="caption&&caption[wordAt]" class="fields"><small>„{{caption[wordAt].w||'neues Wort'}}“ · Die Zeiten bleiben zwischen dem Wort davor und dem Wort danach.</small><label>Beginn im Clip (s)<input type="number" step="0.05" min="0" :value="clipTime(caption[wordAt].s).toFixed(2)" @change="setTime('s',$event.target.value)"></label><label>Ende im Clip (s)<input type="number" step="0.05" min="0" :value="clipTime(caption[wordAt].e).toFixed(2)" @change="setTime('e',$event.target.value)"></label></div>
 <div class="chips" v-if="caption"><button type="button" @click="addWord(playhead,playhead+0.4)">+ Wort an der aktuellen Stelle</button><button type="button" class="primary" :disabled="busy||!captionChanged" @click="edit('captions',{words:caption.filter(w=>w.w.trim())});caption=null">Untertitel rendern</button><button type="button" class="link" @click="loadCaptions">Zurücksetzen</button></div></details>
 
-<details class="panel" v-if="job.suggestions?.length"><summary><h2>Schnitt · {{job.suggestions.length}} Vorschläge</h2></summary>
-<p>Eindeutige Fehlstarts sind bereits entfernt. Alles andere entscheidest du im Vergleich.</p>
-<div v-for="c in job.suggestions" :key="c.id" class="finding"><label class="check"><input type="checkbox" :value="c.id" v-model="cutChoice"><span><strong>{{({pause:'Pause',start:'Anfang'})[c.kind]||'Wiederholung'}} · {{num(c.end-c.start)}} s kürzen</strong><br>{{c.reason}}</span></label><button type="button" class="link" v-if="!c.applied" @click="seek(clipTime(c.start)-0.8,true)">Stelle abspielen</button></div>
-<div class="chips"><button type="button" :disabled="busy||!cutsChanged" @click="edit('variant',{cuts:cutChoice})">Vergleichsfassung erstellen</button><button type="button" class="primary" :disabled="busy||!cutsChanged" @click="edit('cuts',{cuts:cutChoice})">Auswahl übernehmen</button></div></details>
+<details class="panel" v-if="job.scene" :open="job.suggestions?.some(c=>c.by&&!c.applied&&!c.declined)"><summary><h2>Schnitt · {{job.suggestions?.length||0}} {{job.suggestions?.length===1?'Stelle':'Stellen'}}</h2></summary>
+<div v-if="job.profile!=='rap'" class="speech-settings"><label>Feinschnitt<select :value="job.fine_cut||'off'" :disabled="busy" @change="edit('refine',{mode:$event.target.value})"><option v-for="(label,key) in fineModes" :key="key" :value="key">{{label}}</option></select></label>
+<small>Beim Einschalten gehen die Wörter dieses Ausschnitts mit Nummer und Zeit, Pausen, unsichere Stellen, mögliche Sprecherwechsel und der Text davor und danach an {{fineTarget||'kein Modell, zuerst unter KI &amp; Kosten eines wählen'}}. Kein Ton, kein Bild.</small></div>
+<p v-if="job.refine">{{job.refine.model?'Geprüft mit '+job.refine.model+' am '+stamp(job.refine.at)+' · Schema '+job.refine.schema+', Vorgabe '+job.refine.prompt:'Noch nicht geprüft'}}<span v-if="job.refine.stale" class="warn"> · Untertitel seitdem geändert. Für neue Vorschläge erneut prüfen.</span></p>
+<p v-if="job.refine?.error" class="warn">{{job.refine.error}}</p>
+<p v-if="!job.suggestions?.length">Keine Stelle zum Kürzen gefunden.</p>
+<div v-for="c in job.suggestions" :key="c.id" class="finding" :class="{done:c.applied||c.declined}"><label class="check"><input type="checkbox" :value="c.id" v-model="cutChoice"><span><strong>{{cutKinds[c.kind]||'Wiederholung'}} · {{num(c.end-c.start)}} s · <em>{{cutState(c)}}</em></strong><br>{{c.kind==='pause'||c.kind==='start'?c.text:'„'+c.text+'“'}} · {{c.reason}}</span></label>
+<small>{{c.by||'Lokale Regel'}} · {{num(job.duration)}} s {{c.applied?'jetzt, ohne diese Kürzung':'jetzt, danach'}} {{num(sizeWith(c))}} s</small>
+<small v-for="h in c.hold" :key="h" class="warn">{{h}}</small>
+<video v-if="cutPlay?.id===c.id" ref="cutPlayer" class="cut-player" :src="'/video/'+job.id+'?version=scene&f='+job.scene_file" controls preload="auto" playsinline @timeupdate="cutTime"></video>
+<div class="chips"><button type="button" class="link" @click="playCut(c,false)">Original anhören</button><button type="button" class="link" @click="playCut(c,true)">Gekürzt anhören</button>
+<button v-if="!c.applied" type="button" class="link" :disabled="busy" @click="decideCut(c,'accept')">Übernehmen</button><button v-if="!c.declined" type="button" class="link" :disabled="busy" @click="decideCut(c,'decline')">{{c.applied?'Rückgängig':'Ablehnen'}}</button><button v-if="c.declined" type="button" class="link" :disabled="busy" @click="decideCut(c,'reset')">Wieder als Vorschlag</button></div></div>
+<div class="chips" v-if="job.suggestions?.length"><button type="button" :disabled="busy||!cutsChanged" @click="edit('variant',{cuts:cutChoice})">Vergleichsfassung erstellen</button><button type="button" class="primary" :disabled="busy||!cutsChanged" @click="edit('cuts',{cuts:cutChoice})">Auswahl übernehmen</button></div>
+<details v-if="job.refine?.refused.length"><summary>Verworfene Vorschläge der KI · {{job.refine.refused.length}}</summary><div v-for="(r,i) in job.refine.refused" :key="i" class="rule"><span>{{cutKinds[r.kind]}} · {{r.span.join(' bis ')}}</span><b>{{r.why}}</b><small>{{r.reason}}</small></div></details></details>
 
 <details class="panel" v-if="job.scene&&job.range"><summary><h2>Anfang und Ende</h2></summary>
 <p>Zeiten der Originalaufnahme in Sekunden. Das Original muss vorliegen, Whisper läuft nicht erneut.{{job.window?' Erlaubt laut Briefing ist '+stampOf(job.window[0])+' bis '+stampOf(job.window[1])+'.':''}}</p>
 <div class="chips"><label class="inline">Anfang<input type="number" step="0.1" min="0" v-model.number="border.start"></label><label class="inline">Ende<input type="number" step="0.1" min="0" v-model.number="border.end"></label>
 <button type="button" class="primary" :disabled="busy||border.start===job.range[0]&&border.end===job.range[1]" @click="edit('recut',{start:border.start,end:border.end})">Neu ausschneiden</button></div>
+<p v-if="job.advice" class="finding">Vorschlag der KI · {{num(job.advice.start)}} bis {{num(job.advice.end)}} s. {{job.advice.reason}} <button type="button" class="link" @click="border={start:job.advice.start,end:job.advice.end}">In die Felder übernehmen</button></p>
 <p v-if="job.surroundings"><small>Davor · {{job.surroundings.before.slice(-220)||'Anfang der Aufnahme'}}</small></p><p v-if="job.surroundings"><small>Danach · {{job.surroundings.after.slice(0,220)||'Ende der Aufnahme'}}</small></p></details>
 
 <details class="panel" @toggle="$event.target.open&&loadHistory()"><summary><h2>Fassungen, Schritte und Kosten</h2></summary>

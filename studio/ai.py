@@ -6,7 +6,9 @@ allowed or not available, the task stays open and the person decides.
 
 import hashlib
 import json
+import threading
 import time
+from contextlib import contextmanager
 from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
@@ -17,12 +19,24 @@ from .providers import AIError
 
 PROMPTS = "2"
 RETRIES = 2
+# Cloud models may think before they answer. That counts as output as well.
+THINKING = 2000
 TASKS = {
     "briefing": ("Briefing auslesen", "text", "Text des Kampagnenbriefings"),
+    "topics": (
+        "Themen in der Aufnahme suchen",
+        "text",
+        "Gesamtes Transkript der Aufnahme in Abschnitten und die Inhaltsregeln der Kampagne",
+    ),
     "select": (
         "Passagen bewerten",
         "text",
-        "Transkript der möglichen Ausschnitte mit Umfeld",
+        "Transkript der möglichen Ausschnitte mit Umfeld, je nach Anzahl 10 bis 100 Stellen",
+    ),
+    "refine": (
+        "Feinschnitt prüfen",
+        "text",
+        "Wörter des Ausschnitts mit Nummer und Zeit, Pausen, unsichere Stellen, Sprecherwechsel und Satzumfeld",
     ),
     "spelling": ("Schreibweisen prüfen", "text", "Wörter des Ausschnitts und Briefing"),
     "draft": (
@@ -43,14 +57,23 @@ TASKS = {
     "transcribe": (
         "Zweite Erkennung des Tons",
         "audio",
-        "Tonspur der ausgewählten Bereiche",
+        "Tonspur der gewählten Zeitbereiche oder der fertig ausgewählten Passagen",
     ),
 }
 DATA = {
-    "text": "Transkripte, Briefings, Titel und Beschreibungen",
+    "text": "Transkripte, Briefings, Titel und Beschreibungen. Bei der Themensuche das Transkript der ganzen Aufnahme",
     "image": "Einzelbilder aus fertigen Clips (540 × 960 Pixel)",
-    "audio": "Ton der ausgewählten Bereiche",
+    "audio": "Ton der ausgewählten Bereiche und Passagen",
+    "recording": "Ton der gesamten Aufnahme, wenn keine Zeitbereiche gewählt sind",
 }
+
+
+class Denied(Problem):
+    """Consent, key or model for a task is missing. Nothing was sent."""
+
+
+class Silence(Problem):
+    """The person chose to do this task without a model."""
 
 
 class Choice(BaseModel):
@@ -62,7 +85,10 @@ class Choice(BaseModel):
 class Settings(BaseModel):
     model_config = ConfigDict(extra="forbid")
     enabled: bool = False
-    allow: dict[Literal["text", "image", "audio"], bool] = Field(default_factory=dict)
+    # „recording“ came later. Without an own decision it stays off, whatever „audio“ says.
+    allow: dict[Literal["text", "image", "audio", "recording"], bool] = Field(
+        default_factory=dict
+    )
     tasks: dict[str, Choice] = Field(default_factory=dict)
 
 
@@ -93,6 +119,9 @@ class Router:
             store, lambda: (self.data().get("ai") or {}).get("limit")
         )
         self.sleep = time.sleep
+        # Requests and reused answers per order and task, for the report of one run.
+        self.usage = {}
+        self.pending, self.gate = {}, threading.Lock()
 
     # --- configuration ----------------------------------------------------------
 
@@ -133,34 +162,39 @@ class Router:
                 )
         if value.enabled and not (self.data().get("ai") or {}).get("limit"):
             raise Problem("Vor dem Einschalten der Cloud ein Ausgabenlimit bestätigen.")
-        return value.model_dump()
+        done = value.model_dump()
+        # Versions before this consent existed refuse the unknown name, so „no“ stays unsaid.
+        if not done["allow"].get("recording"):
+            done["allow"].pop("recording", None)
+        return done
 
-    def allowed(self, task, job=None, images=False):
+    def allowed(self, task, job=None, images=False, recording=False):
         """Every condition for sending. Raises with the first missing one."""
         choice, config = self.choice(task), settings(self.data())
         kinds = {TASKS[task][1]} | ({"image"} if images else set())
+        consent = kinds | ({"recording"} if recording else set())
         if not config.enabled:
-            raise Problem(
+            raise Denied(
                 "Die Cloud ist ausgeschaltet. Unter Verbindungen → KI & Kosten einschalten oder lokal arbeiten."
             )
-        for kind in sorted(kinds):
+        for kind in sorted(consent):
             if not config.allow.get(kind):
-                raise Problem(f"Der Versand ist nicht freigegeben: {DATA[kind]}.")
+                raise Denied(f"Der Versand ist nicht freigegeben: {DATA[kind]}.")
         if job and (
             job.get("local_only") or (job.get("rules") or {}).get("local_only")
         ):
-            raise Problem(
+            raise Denied(
                 "Das Kampagnenprofil untersagt die Verarbeitung außerhalb dieses Rechners."
             )
         spec = costs.catalog(self.root)
         model = spec.models.get(choice.model)
         if not model or not kinds <= set(model.abilities):
-            raise Problem(
+            raise Denied(
                 "Das gewählte Modell ist nicht mehr in der Preisliste oder kann diese Aufgabe nicht."
             )
         key = self.vault.read(choice.provider)
         if not key:
-            raise Problem(
+            raise Denied(
                 f"Für {self.adapters[choice.provider].label} ist kein Schlüssel hinterlegt."
             )
         return choice, model, spec, key["key"]
@@ -174,7 +208,45 @@ class Router:
             return choice.model or self.data().get("model", "")
         return Engine(self, task, job)
 
+    def whole_recording(self):
+        """Separate consent for the sound of a whole recording nobody marked passages in."""
+        return bool(settings(self.data()).allow.get("recording"))
+
     # --- requests ---------------------------------------------------------------
+
+    def count(self, job, task, hit):
+        row = self.usage.setdefault((job or {}).get("id"), {}).setdefault(
+            task, {"requests": 0, "hits": 0}
+        )
+        row["hits" if hit else "requests"] += 1
+
+    @contextmanager
+    def once(self, key):
+        """The same request of two parallel callers is sent and paid for only once."""
+        with self.gate:
+            lock, users = self.pending.get(key, (threading.Lock(), 0))
+            self.pending[key] = (lock, users + 1)
+        try:
+            with lock:
+                yield
+        finally:
+            with self.gate:
+                lock, users = self.pending[key]
+                if users > 1:
+                    self.pending[key] = (lock, users - 1)
+                else:
+                    del self.pending[key]
+
+    def stored(self, key):
+        hit = self.store.one("select body from answers where key=?", key)
+        return hit["body"] if hit else None
+
+    def remember(self, key, body, charge=None):
+        with self.store.transaction() as db:
+            db.execute(
+                "insert or replace into answers values(?,?,?,?)",
+                (key, body, charge, time.time()),
+            )
 
     def key(self, *parts):
         return hashlib.sha256(
@@ -240,34 +312,35 @@ class Router:
             task, choice.provider, choice.model, PROMPTS, system, text, shape, limit,
             [hashlib.sha256(raw).hexdigest() for raw, _ in images], (job or {}).get("brief_id"),
         )  # fmt: skip
-        hit = self.store.one("select body from answers where key=?", cached)
-        if hit:
-            return providers.parse(hit["body"], schema), choice.model
-        adapter = self.adapters[choice.provider]
-        reply, uid = self.book(
-            lambda: adapter.complete(key, choice.model, model, system, text, [raw for raw, _ in images], schema, limit),
-            costs.price(model, tokens=bound, output=limit),
-            lambda u: costs.price(model, tokens=u["input"], cached=u["cached"], output=u["output"]),
-            task=task, choice=choice, spec=spec, job=job,
-        )  # fmt: skip
-        try:
-            value = providers.parse(reply.text, schema)
-        except (ValueError, TypeError, RecursionError):
-            # The answer was paid for, but nothing of it is used or stored.
-            raise AIError(
-                "invalid",
-                "Die KI-Antwort passt nicht zum vereinbarten Format. Nichts übernommen.",
-            ) from None
-        with self.store.transaction() as db:
-            db.execute(
-                "insert or replace into answers values(?,?,?,?)",
-                (cached, reply.text, uid, time.time()),
-            )
+        with self.once(cached):
+            hit = self.stored(cached)
+            self.count(job, task, hit is not None)
+            if hit is not None:
+                return providers.parse(hit, schema), choice.model
+            adapter = self.adapters[choice.provider]
+            reply, uid = self.book(
+                lambda: adapter.complete(key, choice.model, model, system, text, [raw for raw, _ in images], schema, limit),
+                costs.price(model, tokens=bound, output=limit),
+                lambda u: costs.price(model, tokens=u["input"], cached=u["cached"], output=u["output"]),
+                task=task, choice=choice, spec=spec, job=job,
+            )  # fmt: skip
+            try:
+                value = providers.parse(reply.text, schema)
+            except (ValueError, TypeError, RecursionError):
+                # The answer was paid for, but nothing of it is used or stored.
+                raise AIError(
+                    "invalid",
+                    "Die KI-Antwort passt nicht zum vereinbarten Format. Nichts übernommen.",
+                ) from None
+            self.remember(cached, reply.text, uid)
         return value, choice.model
 
-    def listen(self, audio, seconds, *, job=None, language=None, terms=()):
-        """Text without word times. The caller aligns it with the local recognition."""
-        choice, model, spec, key = self.allowed("transcribe", job)
+    def listen(self, audio, seconds, *, job=None, language=None, terms=(), recording=False):  # fmt: skip
+        """Text without word times. The caller aligns it with the local recognition.
+
+        `recording`: the sound belongs to a whole recording without chosen passages.
+        """
+        choice, model, spec, key = self.allowed("transcribe", job, recording=recording)
         if seconds > model.max_seconds or len(audio) > 24 * 1024**2:
             raise Problem("Tonabschnitt ist zu lang für eine Anfrage.")
         cached = self.key(
@@ -277,24 +350,35 @@ class Router:
             language,
             sorted(terms),
         )
-        hit = self.store.one("select body from answers where key=?", cached)
-        if hit:
-            return json.loads(hit["body"]), choice.model
-        reply, uid = self.book(
-            lambda: self.adapters[choice.provider].transcribe(
-                key, choice.model, audio, seconds, [language] if language else [], list(terms)
-            ),
-            # Encoders add a little silence and billing may round up to the next second.
-            costs.price(model, seconds=seconds + 2),
-            lambda u: costs.price(model, seconds=u["seconds"]),
-            task="transcribe", choice=choice, spec=spec, job=job,
-        )  # fmt: skip
-        with self.store.transaction() as db:
-            db.execute(
-                "insert or replace into answers values(?,?,?,?)",
-                (cached, json.dumps(reply.text), uid, time.time()),
-            )
+        with self.once(cached):
+            hit = self.stored(cached)
+            self.count(job, "transcribe", hit is not None)
+            if hit is not None:
+                return json.loads(hit), choice.model
+            reply, uid = self.book(
+                lambda: self.adapters[choice.provider].transcribe(
+                    key, choice.model, audio, seconds, [language] if language else [], list(terms)
+                ),
+                # Encoders add a little silence and billing may round up to the next second.
+                costs.price(model, seconds=seconds + 2),
+                lambda u: costs.price(model, seconds=u["seconds"]),
+                task="transcribe", choice=choice, spec=spec, job=job,
+            )  # fmt: skip
+            self.remember(cached, json.dumps(reply.text), uid)
         return reply.text, choice.model
+
+    def quote(self, task, size, output):
+        """(expected, upper bound) in micro-USD for one text request of `size` bytes. 0 locally."""
+        if not self.external(task):
+            return 0, 0
+        model = costs.catalog(self.root).models.get(self.choice(task).model)
+        if not model:
+            return 0, 0
+        output = min(output + THINKING, model.max_output)
+        return (
+            costs.price(model, tokens=round(size / 3.6), output=round(output * 0.4)),
+            costs.price(model, tokens=size + 300, output=output),
+        )
 
     # --- keys -------------------------------------------------------------------
 
@@ -345,12 +429,15 @@ class Router:
             models = costs.catalog(self.root).models
         except Problem:
             return {}
+        # (tokens in, tokens out, unit). A minute of talk has about 200 tokens with its ids.
         sizes = {
-            "select": (2500, 500),
-            "spelling": (1500, 400),
-            "draft": (4500, 1500),
-            "check": (4500, 1200),
-            "frames": (27000, 4000),
+            "topics": (450, 180, "talk"),
+            "select": (900, 330, "candidate"),
+            "refine": (3200, 700, "clip"),
+            "spelling": (1500, 400, "clip"),
+            "draft": (4500, 1500, "clip"),
+            "check": (4500, 1200, "clip"),
+            "frames": (27000, 4000, "clip"),
         }
         found = {}
         for task in (*sizes, "transcribe"):
@@ -372,21 +459,25 @@ class Router:
             own = self.store.one(
                 "select avg(actual) as mean, count(*) as n from charges where task=? and model=? and status='settled'", task, choice.model
             )  # fmt: skip
-            measured = own["n"] >= 3 and task != "select"
-            tokens, output = sizes[task]
+            tokens, output, unit = sizes[task]
+            # Requests of the search differ in size, so their mean says nothing about a unit.
+            measured = own["n"] >= 3 and unit == "clip"
             found[task] = {
                 "micro": round(own["mean"])
                 if measured
                 else costs.price(model, tokens=tokens, output=output),
-                "per": "clip",
+                "per": unit,
                 "measured": measured,
             }
         return found
 
-    def estimate(self, clips, minutes):
+    def estimate(self, clips, minutes, *, talk=0.0, candidates=0, fine=True):
+        """`minutes` of sound that is sent, `talk` minutes of transcript that are searched."""
+        amount = {"minute": minutes, "talk": talk, "candidate": candidates, "clip": clips}
         return sum(
-            u["micro"] * (minutes if u["per"] == "minute" else clips)
-            for u in self.units().values()
+            u["micro"] * amount[u["per"]]
+            for task, u in self.units().items()
+            if fine or task != "refine"
         )
 
     def view(self, jobs):
@@ -445,9 +536,8 @@ class Engine:
         self.router, self.task, self.job = router, task, job
 
     def complete(self, system, payload, schema, limit):
-        # Cloud models may think before they answer. That counts as output as well.
         value, name = self.router.ask(
-            self.task, system, payload, schema, job=self.job, limit=limit + 2000
+            self.task, system, payload, schema, job=self.job, limit=limit + THINKING
         )
         return value.model_dump_json(), name
 
@@ -456,6 +546,6 @@ class Silent:
     """The person chose to do this task without a model."""
 
     def complete(self, *_args):
-        raise Problem(
+        raise Silence(
             "Für diese Aufgabe ist keine KI ausgewählt. Von Hand weiterarbeiten."
         )

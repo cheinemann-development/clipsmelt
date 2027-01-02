@@ -15,6 +15,7 @@ from . import (
     media,
     polish,
     quality,
+    refine,
     repair,
     rework,
     seen,
@@ -22,11 +23,12 @@ from . import (
 )
 from .accounts import Problem
 from .providers import AIError
+from .selection import Selection
 
 LABELS = {
     "recognition": "Ton erkennen", "produce": "Clip erstellen", "draft": "Texte entwerfen", "check": "Text prüfen",
-    "edit": "Korrektur rendern", "frames": "Bilder prüfen", "evaluate": "Passagen bewerten", "listen": "Stelle erneut anhören",
-    "publish": "Veröffentlichen",
+    "edit": "Korrektur rendern", "frames": "Bilder prüfen", "evaluate": "Passagen bewerten", "listen": "Ton erneut erkennen",
+    "publish": "Veröffentlichen", "topics": "Themen suchen", "refine": "Feinschnitt prüfen", "audit": "Fertige MP4 prüfen",
 }  # fmt: skip
 
 
@@ -62,7 +64,7 @@ def classify(exc):
     return "internal"
 
 
-class Work:
+class Work(Selection):
     # --- steps ------------------------------------------------------------------
 
     @contextmanager
@@ -288,7 +290,8 @@ class Work:
 
     def audit(self, job, reason):
         """Check the file that would be uploaded and remember for which profile and why."""
-        result = quality.audit(self.video_path(job), job, self.root)
+        with self.step(job, "audit", reason):
+            result = quality.audit(self.video_path(job), job, self.root)
         return dict(
             result,
             id=uuid.uuid4().hex,
@@ -336,109 +339,119 @@ class Work:
         scene = f"scene-{uuid.uuid4().hex}.mp4"
         self.progress("Neuen Ausschnitt übernehmen")
         edit = media.begin(source.parent, folder, job, clip, scene=scene)
+        edit = self.fine_cut(job, edit, folder, clip["context"])
         self.rerender(
             job, edit, reason="Neuer Ausschnitt aus dem Original", start=round(start, 2), range=[start, end],
-            corrections=edits, surroundings=clip["context"], copy_review=None, seen={},
+            corrections=edits, surroundings=clip["context"], copy_review=None, seen={}, advice=None,
         )  # fmt: skip
 
-    # --- recognition and selection ------------------------------------------------
+    # --- fine cut -------------------------------------------------------------------
 
-    def second_hearing(self, job, folder, words, info):
-        """Optional cloud recognition of the selected audio. Times stay local."""
+    def fine_cut(self, job, edit, folder, context=None):
+        """Let the chosen model propose cuts on word ids. Everything is decided locally."""
+        mode = job.get("fine_cut") or "off"
         if (
-            not self.ai.external("transcribe")
+            mode not in ("suggest", "auto")
             or not job.get("use_ai")
             or job["demo"]
             or job.get("profile") == "rap"
-            or (folder / "captions.srt").exists()
         ):
-            return words
-        cuts = job.get("cuts") or [{"start": 0.0, "end": info.duration}]
-        merged, changed, warning = [], 0, ""
-        used = set()
-        with self.step(job, "listen"):
-            for cut in cuts:
-                at = cut["start"]
-                while at < cut["end"]:
-                    stop = min(at + 600, cut["end"])
-                    part = [
-                        w
-                        for w in words
-                        if at <= (w["s"] + w["e"]) / 2 < stop and id(w) not in used
-                    ]
-                    used |= {id(w) for w in part}
-                    if part and not warning:
-                        self.progress("Cloud · Ton ein zweites Mal erkennen")
-                        try:
-                            audio = media.sound_clip(folder / "source.mp4", at, stop)
-                            text, _ = self.ai.listen(
-                                audio,
-                                stop - at,
-                                job=job,
-                                language=job["language"] or None,
-                                terms=polish.terms(job),
-                            )
-                            part, n = cutlist.merge_text(part, text)
-                            changed += n
-                        except Problem as exc:
-                            # Local words stay in place. The person sees why the second pass is missing.
-                            warning = str(exc)
-                    merged += part
-                    at = stop
-        self.save(job, hearing={"changed": changed, "warning": warning})
-        return merged or words
-
-    def evaluate_passages(self, job, clips, words, ranker, transcript):
-        """Let the chosen model compare passages with their surroundings. Local rules decide."""
-        timed = bool(job.get("cuts"))
-        pool = [cutlist.attach(c, words) for c in transcript.get("pool") or []] or clips
-        if len(pool) < 2 and not self.ai.external("select"):
-            return clips, ranker
-        engine = self.ai.engine("select", job)
-        self.progress("Passagen mit KI bewerten")
-        payload, allowed = cutlist.payload(pool, words, job.get("rules") or {})
+            return edit
+        words = refine.label(edit["words"], edit.get("offset", 0.0))
+        # The id depends on the words, so an answer for other words can never fit.
+        candidate = "k" + refine.base(words)[:12]
+        label = "Cloud" if self.ai.external("refine") else "Lokale KI"
+        self.progress(label + " · Feinschnitt prüfen")
+        provider = self.ai.choice("refine").provider
         try:
-            with self.step(job, "evaluate"):
-                raw, used = editorial.local(
-                    lambda: editorial.inference(
-                        cutlist.PROMPT,
-                        payload,
-                        engine,
-                        limit=3000,
-                        schema=cutlist.Ratings,
-                    )
-                )
-                answer = cutlist.Ratings.model_validate(editorial.parse_object(raw))
-        except (Problem, ValueError, TypeError) as exc:
-            reason = (
-                str(exc) if isinstance(exc, Problem) else "Bewertung nicht auswertbar."
-            )
-            self.save(job, selection_warning=reason)
-            return clips, ranker
-        chosen, refused = cutlist.decide(
-            pool, answer, allowed, low=job["low"], high=job["high"], limit=len(pool) if timed else len(clips),
-            exclude=job.get("exclude", ""), words=words,
+            with self.step(job, "refine"):
+                plan, used = self.consult(
+                    job, "refine", refine.PROMPT, refine.payload(edit, candidate, job, context),
+                    refine.Cutplan, limit=refine.ANSWER,
+                )  # fmt: skip
+        except Problem as exc:
+            # Without an answer the local suggestions stay as they are.
+            refine.record(edit, None, [], [], mode=mode, model="", provider=provider)
+            edit["refine"]["error"] = str(exc)
+            return edit
+        scene = folder / edit.get("scene_file", "scene.mp4")
+        sound = db = level = None
+        with suppress(OSError, ValueError):
+            sound = media.hearing.samples(scene)
+            db = media.hearing.envelope(sound)
+            level = media.hearing.talking(db, edit.get("heard") or [])
+        if db is not None and not len(db):
+            sound = db = level = None
+        entries, refused = refine.check(
+            plan, edit, candidate, db=db, level=level, sound=sound,
+            confirm=lambda a, b: self.listen_twice(scene, edit, job, a, b),
         )  # fmt: skip
-        if timed:
-            # Chosen by a person in the work list. The rating only adds reasons and never drops a clip.
-            kept = {(c["window"][0], c["window"][1]): c for c in chosen}
-            result = []
-            for clip in clips:
-                hit = kept.get(tuple(clip["window"]))
-                note = next(
-                    (r["reason"] for r in refused if r.get("window") == clip["window"]),
-                    "",
-                )
-                result.append(dict(hit or clip, doubt=note))
-            return result, f"Zeitmarken aus Briefing · bewertet mit {used[:80]}"
-        transcript["skipped"] = (
-            media.summary(refused, chosen) + (transcript.get("skipped") or [])[:12]
+        edit["cuts"] = refine.merge(edit, entries, low=job["low"], auto=mode == "auto")
+        return refine.record(
+            edit, plan, entries, refused, mode=mode, model=used, provider=provider
         )
-        if not chosen:
-            raise Problem(
-                "Das Material enthält laut Bewertung keine eigenständige Aussage. Andere Zeitbereiche wählen oder ohne KI schneiden."
-            )
-        return chosen, f"Bewertet mit {used[:80]}"
+
+    def listen_twice(self, scene, edit, job, a, b):
+        """Recognise both attempts on their own. Only what is heard twice is a repetition."""
+        words, n = edit["words"], b - a + 1
+        head = refine.head(words, a, b)
+        for first, last in ((a, b), (b + 1, min(len(words) - 1, b + n))):
+            start = max(0.0, words[first]["s"] - 0.15)
+            end = min(edit["duration"], words[last]["e"] + 0.15)
+            try:
+                got, _ = media.hear(scene, start, end, job)
+            except media.SILENT:
+                return ["Für die Hörprüfung dieser Stelle fehlt das lokale Sprachmodell."]  # fmt: skip
+            said = media.hearing.canon(" ".join(w["w"] for w in media.hearing.whole(got)))  # fmt: skip
+            if not head or not any(
+                all(refine.kin(x, y) for x, y in zip(head, said[i:], strict=False))
+                for i in range(len(said) - len(head) + 1)
+            ):
+                return ["Die zweite Erkennung bestätigt die beiden Anläufe nicht. Stelle anhören."]  # fmt: skip
+        return []
+
+    def refine_clip(self, job, data):
+        """Check the fine cut of a finished clip again, without touching decisions by hand."""
+        mode = data.get("mode")
+        if mode not in refine.MODES:
+            raise Problem("Feinschnitt: Aus, Vorschläge prüfen oder Sichere Kürzungen automatisch wählen.")  # fmt: skip
+        folder = self.folder(job)
+        edit = rework.load(folder)
+        self.save(job, fine_cut=mode)
+        if mode == "off":
+            return
+        if job.get("profile") == "rap":
+            raise Problem("Für Musik und Rap gibt es keinen Feinschnitt.")
+        self.save(job, use_ai=True)
+        before = rework.active_cuts(edit)
+        edit = self.fine_cut(job, edit, folder, job.get("surroundings"))
+        if error := (edit.get("refine") or {}).get("error"):
+            self.keep_edit(job, edit)
+            raise Problem(error)
+        if rework.active_cuts(edit) != before:
+            self.rerender(job, edit, reason="Feinschnitt mit KI geprüft")
+        else:
+            self.keep_edit(job, edit)
+
+    def keep_edit(self, job, edit):
+        """Store decisions that do not change the picture or the sound."""
+        rework.store(self.folder(job), edit)
+        self.save(job, **self.derive(edit, job.get("lead", 0)))
+        self.refresh_findings(job, edit)
+
+    def decide_cut(self, job, data):
+        """Accept or decline one proposal, or turn a decision back into a proposal."""
+        edit = rework.load(self.folder(job))
+        render = refine.decide(edit, data.get("cut"), data.get("state"), job["low"])
+        if render is None:
+            raise Problem("Schnittvorschlag nicht mehr aktuell.")
+        names = {"accept": "Kürzung übernommen", "decline": "Kürzung abgelehnt", "reset": "Kürzung zurückgesetzt"}  # fmt: skip
+        if render:
+            return self.rerender(job, edit, reason=names[data["state"]])
+        self.keep_edit(job, edit)
+        self.log(job, "edit", names[data["state"]] + ".")
+
+    # --- recognition of a single passage ---------------------------------------------
 
     def relisten(self, job, data):
         """Recognise one reported passage again. The result is only a suggestion."""
@@ -551,7 +564,12 @@ class Work:
                     )
                     if new != old:
                         fields[name] = new
+            good = job.get("revision_id") if not (job.get("audit") or {}).get("errors") else None  # fmt: skip
             self.rerender(job, edit, reason="Automatische Korrektur", **fields)
+            if good and (job.get("audit") or {}).get("errors"):
+                # A correction that damages the file is taken back at once.
+                self.undo(job, {"revision": good})
+                raise Problem("Die Korrektur hat die Prüfung verschlechtert. Die letzte intakte Fassung ist wieder aktiv.")  # fmt: skip
 
         try:
             edit = rework.load(folder)

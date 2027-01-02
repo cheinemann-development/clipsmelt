@@ -75,6 +75,8 @@ class Rules(BaseModel):
     source_url: Link = ""
     cut_notes: str = Field(default="", max_length=900)
     local_only: bool = False
+    # Only the time ranges of the briefing may be used, also without a selection.
+    ranges_only: bool = False
 
 
 class Quote(BaseModel):
@@ -175,6 +177,7 @@ likes ist wahr, wenn Likes sichtbar bleiben müssen. platforms nennt alle verlan
 persons sind namentlich genannte Personen. banned sind ausdrücklich verbotene Wörter oder Namen. aliases nennt nur im Briefing
 genannte falsche Schreibweisen als "falsch=richtig". cut_notes sind Anweisungen zum Schnitt. reference_url ist ein Link nur zur
 Orientierung, source_url der Link zur freigegebenen Originalquelle. local_only ist wahr, wenn Cloud- oder KI-Dienste untersagt sind.
+ranges_only ist nur wahr, wenn das Briefing ausdrücklich nur die genannten Zeitbereiche erlaubt. Eine Liste mit Vorschlägen genügt nicht.
 external_approval ist wahr, wenn vor dem Posten eine Freigabe des Veranstalters nötig ist. deadline als JJJJ-MM-TT oder leer.
 evidence ordnet jedem belegten Feld ein kurzes wörtliches Zitat aus dem Briefing zu, für low/high unter dem Namen length. Unbekannte Zahlen 0 außer low/high (dann 3/180).
 Keine Zeitstempel erzeugen. Sprache nur de/en/auto. Keine weiteren Felder."""
@@ -390,6 +393,19 @@ def plan(edit):
     return cuts
 
 
+def released(profile):
+    """All time ranges of the profile in seconds of the recording, whether selected or not."""
+    result = []
+    for row in profile.get("ranges") or []:
+        try:
+            start, end = (seconds(row[k]) + profile.get("offset", 0) for k in ("start", "end"))  # fmt: skip
+        except Problem:
+            continue
+        if 0 <= start < end <= 14400:
+            result.append([round(start, 3), round(end, 3)])
+    return sorted(result)
+
+
 def timed_clips(cuts, words, exclude):
     blocked = [x.strip().casefold() for x in exclude.split(",") if x.strip()]
     result = []
@@ -539,6 +555,19 @@ def attach(job, active, revision, selection, confirmed):
             ):
                 raise Problem("Schnittliste liegt außerhalb der gewählten Cliplänge.")
             job["count"] = len(job["cuts"])
+    if r["ranges_only"]:
+        # A ban of the campaign holds for a selection as well as for the automatic search.
+        permitted = released(active)
+        if not permitted:
+            raise Problem(
+                "Das Briefing erlaubt nur bestimmte Zeitbereiche, im Profil steht aber keiner. Zeitbereiche ergänzen."
+            )
+        for cut in job.get("cuts") or []:
+            if not any(a - 1e-6 <= cut["start"] and cut["end"] <= b + 1e-6 for a, b in permitted):  # fmt: skip
+                raise Problem(
+                    "Ein gewählter Ausschnitt liegt außerhalb der im Briefing freigegebenen Zeitbereiche."
+                )
+        job["allowed"] = permitted
     job.update(
         brief_id=active["version"],
         rules=r,

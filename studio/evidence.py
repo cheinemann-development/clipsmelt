@@ -36,6 +36,7 @@ FIELDS = {
     "reference_url": ("Referenz zur Orientierung", "before", r"(?:reference|referenz|orientation|orientierung|watch|see).{0,80}https://"),
     "cut_notes": ("Schnittanweisungen", "before", r"jump ?cuts?|schnittanweis|(?:no|keine?) (?:music|zoom|effects|musik|effekte)"),
     "local_only": ("Nur lokale Verarbeitung", "before", r"(?:no|not|keine?|nicht).{0,40}(?:\bai\b|\bki\b|cloud|third.part|drittanbieter)"),
+    "ranges_only": ("Nur genannte Zeitbereiche", "before", r"\b(?:only|nur|exclusively|ausschließlich)\b.{0,50}(?:time ?(?:stamps?|codes?|ranges?|windows?)|segments?|passages?|sections|zeitbereiche?|zeitfenster|zeitmarken|passagen|stellen|abschnitte)"),
     "likes": ("Likes sichtbar", "after", r"likes?\b.{0,60}(?:visible|public|hid|sichtbar|verberg|ausblend)|(?:hide|visible).{0,30}likes?"),
 }  # fmt: skip
 
@@ -276,6 +277,8 @@ def requirements(text):
     if re.search(FIELDS["local_only"][2], text, re.I):
         # The careful reading: nothing leaves this computer until a person decides otherwise.
         result["local_only"] = True
+    if re.search(FIELDS["ranges_only"][2], text, re.I):
+        result["ranges_only"] = True
     banned = []
     for line in text.splitlines():
         low = line.casefold()
@@ -344,5 +347,5 @@ def changes(old, new, old_text, new_text):
 
 # Changes in these fields alter the picture or the chosen passage.
 RENDER_FIELDS = {"watermark", "position"}
-SOURCE_FIELDS = {"language", "file_only", "low", "high"}
+SOURCE_FIELDS = {"language", "file_only", "low", "high", "ranges_only"}
 TEXT_FIELDS = {"tags", "terms", "persons", "aliases", "banned", "hook", "content"}

@@ -84,6 +84,103 @@ def numbers(text):
     return found
 
 
+# How a point in time relates to a number: „since eight“ is not „before eight“.
+RELATIONS = {
+    "since": {"since", "seit", "ab"},
+    "before": {"before", "vor", "bevor", "until", "till", "bis"},
+    "after": {"after", "nach", "nachdem"},
+    "at": {"at", "when", "aged", "mit", "als", "with"},
+}
+# „At eight“ is covered by „since I was eight“, the other way round it claims more.
+COVERED = {"at": {"at", "since"}, "since": {"since"}, "before": {"before"}, "after": {"after"}}  # fmt: skip
+CAUSES = re.compile(
+    r"\b(?:because|that's why|thanks to|due to|led to|leads to|caused?|so that|therefore|made (?:him|her|me|us|them|it)"
+    r"|weil|deshalb|deswegen|dadurch|wegen|dank|führte zu|daher)\b",
+    re.I,
+)
+PEOPLE = (
+    {"mother", "mom", "mum", "mutter", "mama"}, {"father", "dad", "vater", "papa"}, {"parents", "eltern"},
+    {"brother", "bruder"}, {"sister", "schwester"}, {"wife", "ehefrau"}, {"husband", "ehemann"}, {"son", "sohn"},
+    {"daughter", "tochter"}, {"grandmother", "grandma", "oma", "großmutter"}, {"grandfather", "grandpa", "opa", "großvater"},
+    {"boss", "chef"}, {"teacher", "lehrer", "lehrerin"},
+)  # fmt: skip
+PLAIN = {"a", "an", "the", "per", "in", "on", "of", "to", "and", "or", "for", "at", "is", "are", "was", "were", "pro", "im", "am", "und", "oder",
+         "he", "she", "it", "we", "they", "i", "you", "his", "her", "my", "our", "their", "had", "has", "have", "did", "do", "that", "this",
+         "er", "sie", "es", "wir", "ich", "ihr", "sein", "seine", "mein", "meine", "hat", "hatte", "war", "ist", "das", "die", "der", "den", "dem",
+         "years", "year", "old", "jahre", "jahren", "jahr", "alt"}  # fmt: skip
+
+
+def _relation(tokens, i, j):
+    """The time word that belongs to the number at tokens[i:j], if there is one."""
+    if j < len(tokens) and tokens[j : j + 2] and "ago" in tokens[j : j + 2]:
+        return "after"
+    for token in reversed(tokens[max(0, i - 4) : i]):
+        for name, words in RELATIONS.items():
+            if token in words:
+                return name
+    return ""
+
+
+def relations(text):
+    """Numbers with their time relation and the noun they count: [{value, raw, relation, noun}]."""
+    found = []
+    for sentence in re.split(r"(?<=[.!?])\s+", text):
+        tokens = [rework.plain(t) for t in sentence.split()]
+        for item in numbers(sentence):
+            i, j = item["at"]
+            noun = tokens[j] if j < len(tokens) else ""
+            closed = bool(re.search(r"[.,!?;:…]$", sentence.split()[j - 1]))
+            found.append(
+                {
+                    "value": item["value"],
+                    "raw": item["raw"],
+                    "relation": _relation(tokens, i, j),
+                    "noun": "" if closed or noun in PLAIN or not noun.isalpha() else noun,
+                }
+            )
+    return found
+
+
+def _noun(a, b):
+    return a == b or (min(len(a), len(b)) >= 3 and a.rstrip("s") == b.rstrip("s"))
+
+
+def twisted(claim, transcript, people=()):
+    """What a claim states beyond its figures and the clip does not: [{raw, reason}].
+
+    A number with another time relation or another noun, a person nobody mentions, and a
+    cause where nobody names one. Nothing here decides whether the clip itself is true.
+    """
+    result = []
+    said = relations(transcript)
+    for item in relations(claim):
+        same = [s for s in said if abs(s["value"] - item["value"]) <= 1e-6 * max(1, abs(item["value"]))]  # fmt: skip
+        if not same:
+            continue
+        if item["relation"] and not any(s["relation"] in COVERED[item["relation"]] for s in same):  # fmt: skip
+            result.append({"raw": item["raw"], "reason": "wrong_relation"})
+        nouns = {s["noun"] for s in same if s["noun"]}
+        if item["noun"] and nouns and not any(_noun(item["noun"], n) for n in nouns):
+            spoken = {rework.plain(t) for t in transcript.split()}
+            # Another order of words is fine as long as the noun is said at all.
+            if not any(_noun(item["noun"], t) for t in spoken):
+                result.append({"raw": f"{item['raw']} {item['noun']}", "reason": "noun"})  # fmt: skip
+    own = {rework.plain(re.sub(r"['’]s\W*$", "", t)) for t in claim.split()}
+    spoken = {rework.plain(re.sub(r"['’]s\W*$", "", t)) for t in transcript.split()}
+    for group in PEOPLE:
+        hit = own & group
+        if hit and not spoken & group:
+            result.append({"raw": sorted(hit)[0], "reason": "person"})
+    for name in people:
+        parts = {rework.plain(p) for p in name.split()}
+        if parts & own and not parts & spoken:
+            result.append({"raw": name, "reason": "person"})
+    cause = CAUSES.search(claim)
+    if cause and not CAUSES.search(transcript):
+        result.append({"raw": cause[0], "reason": "cause"})
+    return result
+
+
 def unsupported(claim, transcript):
     """Quantities that the passage does not contain or only contains with a limit."""
     known = numbers(transcript)

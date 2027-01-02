@@ -138,8 +138,11 @@ def read(path, job, fps, cap_area, hook_area):
 
 
 def boxes(image):
-    """Every text of a picture with its place: [(text, x, y, x2, y2)]."""
-    result = engine()(image)
+    """Every text of a picture with its place: [(text, x, y, x2, y2)].
+
+    Captions are never upside down. The check for that turned „MONTH IS“ into other letters.
+    """
+    result = engine()(image, use_cls=False)
     if result is None or not result.txts:
         return []
     found = []
@@ -176,6 +179,72 @@ def _grouped(readings, step):
     ]
 
 
+def glyphs(image):
+    """Coarse picture of the bright lettering, to tell whether a caption changed at all."""
+    small = cv2.resize(image, None, fx=0.25, fy=0.25, interpolation=cv2.INTER_AREA).astype(np.int16)  # fmt: skip
+    b, g, r = cv2.split(small)
+    return (np.minimum(np.minimum(b, g), r) > 190) | ((g > 150) & (g - b > 60))
+
+
+def highlight(path, line, token):
+    """When one word of a caption line is on screen and when it is the highlighted one.
+
+    Returns {"shown", "active", "ended"} in seconds, or None when the place of the word
+    cannot be read. Seeing a word early in its group is a preview, only the colour says
+    that it is being spoken.
+    """
+    if engine() is None:
+        return None
+    start, end = line["start"], line["end"]
+    video = cv2.VideoCapture(str(path))
+    try:
+        fps = video.get(cv2.CAP_PROP_FPS) or 30
+        box = None
+        for share in (0.5, 0.3, 0.7):
+            video.set(cv2.CAP_PROP_POS_FRAMES, round((start + (end - start) * share) * fps))  # fmt: skip
+            ok, frame = video.read()
+            if not ok or frame.shape[0] < 1600:
+                continue
+            for text, x, y, x2, y2 in boxes(frame[1000:1560]):
+                plain_, want = fold(text), fold(token)
+                at = plain_.find(want)
+                if at >= 0 and y2 - y >= 40:
+                    wide = (x2 - x) / max(1, len(plain_))
+                    # Letters differ in width, so only the middle of the word is measured.
+                    a, b = x + wide * (at + 0.25 * len(want)), x + wide * (at + 0.75 * len(want))  # fmt: skip
+                    box = [int(1000 + y), int(1000 + y2), int(a), int(b)]
+                    break
+            if box:
+                break
+        if not box:
+            return None
+        first, last = max(0, round((start - 0.3) * fps)), round((end + 0.3) * fps)
+        video.set(cv2.CAP_PROP_POS_FRAMES, first)
+        states = []
+        for n in range(first, last + 1):
+            ok, frame = video.read()
+            if not ok:
+                break
+            part = frame[box[0] : box[1], box[2] : box[3]].astype(np.int16)
+            b, g, r = cv2.split(part)
+            lime = int(((g > 162) & (g - r > 24) & (g - b > 65)).sum())
+            white = int((np.minimum(np.minimum(b, g), r) > 200).sum())
+            states.append((n / fps, lime, white))
+    finally:
+        video.release()
+    most = max((a + b for _, a, b in states), default=0)
+    if not most:
+        return None
+    shown = [t for t, a, b in states if a + b > 0.45 * most and start - 0.15 <= t <= end + 0.05]  # fmt: skip
+    active = [t for t, a, b in states if a > 0.4 * most and a > b and start - 0.15 <= t <= end + 0.05]  # fmt: skip
+    return {
+        "shown": round(shown[0], 2) if shown else None,
+        "active": round(active[0], 2) if active else None,
+        "ended": round(active[-1], 2) if active else None,
+        "frames": len(active),
+    }
+
+
 def timeline(path, step=0.1, opening=4.0, every=2.0):
     """Read the burned-in texts of an MP4 by time: captions, the opening and fixed overlays.
 
@@ -187,6 +256,7 @@ def timeline(path, step=0.1, opening=4.0, every=2.0):
         return None
     video = cv2.VideoCapture(str(path))
     captions_read, tops, at, want, index = [], [], 0, 0.0, 0
+    previous, found = None, []
     try:
         fps = video.get(cv2.CAP_PROP_FPS) or 30
         while video.grab():
@@ -199,11 +269,16 @@ def timeline(path, step=0.1, opening=4.0, every=2.0):
             if not ok or frame.shape[0] < 1600:
                 continue
             band = frame[1000:1560]
-            found = [
-                b
-                for b in boxes(band)
-                if b[4] - b[2] >= 40 and b[0] == b[0].upper() and fold(b[0])
-            ]
+            mask = glyphs(band)
+            # The same letters as in the picture before need no second reading.
+            union = int((mask | previous).sum()) if previous is not None else 0
+            if previous is None or not union or (mask & previous).sum() / union < 0.97:
+                found = [
+                    b
+                    for b in boxes(band)
+                    if b[4] - b[2] >= 40 and b[0] == b[0].upper() and fold(b[0])
+                ]
+                previous = mask
             if found:
                 captions_read.append((t, " ".join(b[0] for b in found)))
             if t < opening or index % max(1, round(every / step)) == 0:
